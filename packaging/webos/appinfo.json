@@ -1,0 +1,21 @@
+{
+  "id": "tv.niertv.app",
+  "version": "0.0.0",
+  "vendor": "Nier TV",
+  "type": "native",
+  "main": "nier-tv",
+  "title": "Nier TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#16181b",
+  "iconColor": "#16181b",
+  "resolution": "1920x1080",
+  "requiredPermissions": [
+    "all",
+    "settings.query",
+    "systemconfig.query",
+    "application.launcher",
+    "physicaldevice.query"
+  ],
+  "nativeLifeCycleInterfaceVersion": 2
+}

@@ -1,0 +1,18 @@
+[package]
+name = "nier-p2p"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "nier_p2p"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nier-p2p"
+path = "src/main.rs"
+
+[dependencies]
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync"] }

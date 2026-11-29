@@ -1,0 +1,11 @@
+[package]
+name = "nier-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nier-core = { path = "../nier-core" }
+nier-gfx = { path = "../nier-gfx" }
+nier-platform = { path = "../nier-platform" }
+serde_json = "1"

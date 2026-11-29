@@ -1,0 +1,18 @@
+[package]
+name = "nier-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nier-tv"
+path = "src/main.rs"
+
+[dependencies]
+nier-platform = { path = "../nier-platform" }
+
+[target.'cfg(windows)'.dependencies]
+nier-app = { path = "../nier-app" }
+nier-core = { path = "../nier-core" }
+nier-gfx = { path = "../nier-gfx" }
+serde_json = "1"

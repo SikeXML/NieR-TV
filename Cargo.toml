@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/nier-platform",
+    "crates/nier-webos",
+    "crates/nier-windows",
+    "crates/nier-android",
+    "crates/nier-core",
+    "crates/nier-gfx",
+    "crates/nier-app",
+    "crates/nier-p2p",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

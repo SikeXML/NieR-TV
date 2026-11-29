@@ -1,0 +1,26 @@
+# Rust & build outputs
+/target/
+/dist/
+/build/
+**/*.rs.bk
+
+# Android build artifacts & compiled native libraries
+/android/.gradle/
+/android/app/build/
+/android/app/src/main/jniLibs/
+/android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Packaged release artifacts & temporary files
+*.ipk
+*.zip
+*.sha256
+*.log
+
+# Local session / scratch notes
+/HANDOFF_PLAN.md
+.DS_Store
+Thumbs.db
