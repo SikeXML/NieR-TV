@@ -579,22 +579,20 @@ fn discover_dropdown_items(app: &App, menu_col: usize) -> (Vec<String>, usize) {
 }
 
 pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut TextureCache) {
-    // Exact same poster card size as Home (232x340) across 7 symmetric columns, + full-bleed 1080p hero bg!
+    // Strictly 1 row anchored at bottom — pixel-for-pixel identical to Home (1080p hero bg, 232x340 cards, 22px gap)!
     let cols = DISCOVER_COLS;
     let pw = 232.0;
     let ph = 340.0;
-    let hgap = 30.0;
-    let vgap = 22.0;
+    let gap = 22.0;
     let focus_row = app.disc_grid_idx / cols;
     let total_rows = app.disc_items.len().div_ceil(cols);
-    let start_row = focus_row.min(total_rows.saturating_sub(2));
 
-    // Hide filters & top nav automatically once scrolled past the top row!
+    // Hide filters & top nav automatically once scrolled past row 0!
     let show_filters = focus_row == 0
         || app.disc_zone == 0
         || app.disc_open_menu.is_some()
         || app.nav_focused
-        || (app.env.caps.pointer_enabled && app.pointer_y < 130.0);
+        || (app.env.caps.pointer_enabled && app.pointer_y < 140.0);
     let show_nav = focus_row == 0
         || app.disc_zone == 0
         || app.nav_focused
@@ -602,84 +600,24 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
 
     let focused_item = app.disc_items.get(app.disc_grid_idx);
 
-    // 1. Full-bleed 1920x1080 hero backdrop (matches Home) or live Hover Poster trailer
+    // 1. Full-bleed 1920x1080 hero backdrop (identical to Home) or live Hover Poster trailer
     if !app.hover_trailer_playing() {
         if let Some(fi) = focused_item {
             let bg = best_hero_bg(fi);
             ui::draw_hero_backdrop(r, tex, &bg, &fi.poster, 1080.0);
         }
     } else {
-        r.fill_scrim_h(0.0, 0.0, 740.0, 420.0, palette::Color::rgba(0x16181B, 0.72), palette::Color::rgba(0x16181B, 0.0));
-        r.fill_scrim_v(0.0, 320.0, 1920.0, 760.0, palette::Color::rgba(0x16181B, 0.14), palette::Color::rgba(0x16181B, 0.88));
+        r.fill_scrim_h(0.0, 0.0, 740.0, 620.0, palette::Color::rgba(0x16181B, 0.72), palette::Color::rgba(0x16181B, 0.0));
+        r.fill_scrim_v(0.0, 520.0, 1920.0, 560.0, palette::Color::rgba(0x16181B, 0.14), palette::BG);
     }
 
-    // 2. Floating top nav (hidden when scrolled past top row)
+    // 2. Floating top nav (hidden when scrolled past row 0)
     if show_nav {
         ui::draw_floating_nav(app, r, t, 2);
     }
 
-    // 3. Hero Title + Metadata + Synopsis
-    if let Some(fi) = focused_item {
-        if show_filters {
-            t.draw_text(r, &fi.name, 56.0, 84.0, 38.0, 1100.0, true, palette::INK);
-            ui::draw_meta_strip(
-                r,
-                t,
-                56.0,
-                136.0,
-                &fi.imdb_rating,
-                &fi.year,
-                &fi.runtime,
-                &fi.drop_day,
-                fi.ongoing,
-            );
-            if !fi.description.is_empty() {
-                t.draw_multiline(
-                    r,
-                    &fi.description,
-                    56.0,
-                    180.0,
-                    21.0,
-                    920.0,
-                    2,
-                    false,
-                    palette::INK_DIM,
-                );
-            }
-        } else {
-            let title_y = 72.0;
-            t.draw_multiline(r, &fi.name, 56.0, title_y, 46.0, 880.0, 2, true, palette::INK);
-            let two_lines = t.measure_width(&fi.name, 46.0, true) > 880.0;
-            let meta_y = title_y + if two_lines { 118.0 } else { 66.0 };
-            ui::draw_meta_strip(
-                r,
-                t,
-                56.0,
-                meta_y,
-                &fi.imdb_rating,
-                &fi.year,
-                &fi.runtime,
-                &fi.drop_day,
-                fi.ongoing,
-            );
-            if !fi.description.is_empty() {
-                t.draw_multiline(
-                    r,
-                    &fi.description,
-                    56.0,
-                    meta_y + 44.0,
-                    22.0,
-                    820.0,
-                    if two_lines { 1 } else { 2 },
-                    false,
-                    palette::INK_DIM,
-                );
-            }
-        }
-    }
-
-    // 4. Filter dropdown bar (invisible once scrolled past top row!)
-    let filter_y = 264.0;
+    // 3. Filter dropdown bar right beneath top nav (invisible once scrolled past row 0!)
+    let filter_y = 90.0;
     let filter_h = 42.0;
     let types = app.disc_type_entries();
     let type_label = types
@@ -747,54 +685,92 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
         );
     }
 
-    // 5. 2 Full Rows x 7 Columns of Home-sized 232x340 portrait posters (y = 334..1036)
-    let grid_y = 334.0;
-    for vr in 0..2 {
-        let row = start_row + vr;
-        for col in 0..cols {
-            let idx = row * cols + col;
-            let Some(it) = app.disc_items.get(idx) else { break };
-            let cx = 56.0 + col as f32 * (pw + hgap);
-            let cy = grid_y + vr as f32 * (ph + vgap);
-            app.record_hit(cx, cy, pw, ph, HitAction::DiscoverCard(idx));
-            ui::draw_poster_card(
+    // 4. Hero Title + Metadata + Synopsis (exact Home typography & vertical rhythm)
+    let title_y = if show_filters { 188.0 } else { 136.0 };
+    if let Some(fi) = focused_item {
+        t.draw_multiline(r, &fi.name, 56.0, title_y, 46.0, 880.0, 2, true, palette::INK);
+        let two_lines = t.measure_width(&fi.name, 46.0, true) > 880.0;
+        let meta_y = title_y + if two_lines { 118.0 } else { 68.0 };
+        ui::draw_meta_strip(
+            r,
+            t,
+            56.0,
+            meta_y,
+            &fi.imdb_rating,
+            &fi.year,
+            &fi.runtime,
+            &fi.drop_day,
+            fi.ongoing,
+        );
+        if !fi.description.is_empty() {
+            t.draw_multiline(
                 r,
-                t,
-                tex,
-                cx,
-                cy,
-                pw,
-                ph,
-                &it.poster,
-                &it.name,
-                &it.imdb_rating,
-                0.0,
-                !app.nav_focused
-                    && app.disc_open_menu.is_none()
-                    && app.disc_zone == 1
-                    && idx == app.disc_grid_idx,
+                &fi.description,
+                56.0,
+                meta_y + 48.0,
+                22.0,
+                780.0,
+                2,
+                false,
+                palette::INK_DIM,
             );
         }
     }
 
-    if app.disc_loading_more && focus_row + 2 >= total_rows {
-        t.draw_centered(r, "Loading more…", 0.0, 1044.0, 18.0, 1920.0, false, palette::MUTED);
+    // 5. STRICTLY ONE ROW anchored at the exact same bottom coordinates as Home (header 636, cards 672)!
+    let header_y = 636.0;
+    let cy = 672.0;
+    let row_title = if app.disc_genre_idx > 0 {
+        format!("{cat_label} · {genre_label}").to_uppercase()
+    } else {
+        format!("{cat_label} · {type_label}").to_uppercase()
+    };
+    t.draw_text(r, &row_title, 56.0, header_y, 19.0, 620.0, true, palette::INK_DIM);
+    let rtw = t.measure_width(&row_title, 19.0, true).min(620.0);
+    r.fill_rect(56.0 + rtw + 18.0, header_y + 11.0, 1808.0 - rtw - 18.0, 1.0, palette::LINE);
+
+    for col in 0..cols {
+        let idx = focus_row * cols + col;
+        let Some(it) = app.disc_items.get(idx) else { break };
+        let cx = 56.0 + col as f32 * (pw + gap);
+        app.record_hit(cx, cy, pw, ph, HitAction::DiscoverCard(idx));
+        ui::draw_poster_card(
+            r,
+            t,
+            tex,
+            cx,
+            cy,
+            pw,
+            ph,
+            &it.poster,
+            &it.name,
+            &it.imdb_rating,
+            0.0,
+            !app.nav_focused
+                && app.disc_open_menu.is_none()
+                && app.disc_zone == 1
+                && idx == app.disc_grid_idx,
+        );
     }
 
-    // 6. Rolling +2-row buffer lookahead that actively follows start_row everywhere
+    if app.disc_loading_more && focus_row + 1 >= total_rows {
+        t.draw_centered(r, "Loading more…", 0.0, 1030.0, 18.0, 1920.0, false, palette::MUTED);
+    }
+
+    // 6. Rolling +2-row buffer lookahead that actively follows focus_row everywhere
     let anchor = (2u64 << 56)
-        | ((start_row as u64) << 32)
+        | ((focus_row as u64) << 32)
         | ((app.disc_gen & 0xFFFF) << 16)
         | ((app.disc_items.len().min(0xFFFF)) as u64);
     tex.sync_prefetch_anchor(anchor);
-    let pre_start = (start_row + 2) * cols;
-    let pre_end = ((start_row + 4) * cols).min(app.disc_items.len());
+    let pre_start = (focus_row + 1) * cols;
+    let pre_end = ((focus_row + 3) * cols).min(app.disc_items.len());
     for it in &app.disc_items[pre_start.min(pre_end)..pre_end] {
         tex.prefetch(&it.poster, TexTier::Card);
     }
-    if start_row > 0 {
-        let up_start = (start_row - 1) * cols;
-        let up_end = (start_row * cols).min(app.disc_items.len());
+    if focus_row > 0 {
+        let up_start = (focus_row - 1) * cols;
+        let up_end = (focus_row * cols).min(app.disc_items.len());
         for it in &app.disc_items[up_start.min(up_end)..up_end] {
             tex.prefetch(&it.poster, TexTier::Card);
         }
@@ -812,7 +788,7 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
         }
     }
 
-    // 7. Floating dropdown overlay (rendered cleanly on top of cards)
+    // 7. Floating dropdown overlay (rendered cleanly on top of Hero & row)
     if let Some(menu_col) = app.disc_open_menu {
         let (items, sel) = discover_dropdown_items(app, menu_col);
         let (mx, mw) = match menu_col {
