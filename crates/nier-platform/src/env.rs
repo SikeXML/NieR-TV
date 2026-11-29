@@ -23,6 +23,7 @@ pub enum VideoPlaneMode {
 pub struct PlatformCaps {
     pub card_gpu_bytes: usize,
     pub hero_gpu_bytes: usize,
+    pub disk_cache_max_bytes: u64,
     pub touch_enabled: bool,
     pub pointer_enabled: bool,
     pub direct_text_input: bool,
@@ -35,6 +36,7 @@ impl PlatformCaps {
         Self {
             card_gpu_bytes: 68 * 1024 * 1024,
             hero_gpu_bytes: 36 * 1024 * 1024,
+            disk_cache_max_bytes: 64 * 1024 * 1024,
             touch_enabled: false,
             pointer_enabled: false,
             direct_text_input: false,
@@ -47,6 +49,7 @@ impl PlatformCaps {
         Self {
             card_gpu_bytes: 48 * 1024 * 1024,
             hero_gpu_bytes: 20 * 1024 * 1024,
+            disk_cache_max_bytes: 40 * 1024 * 1024,
             touch_enabled: false,
             pointer_enabled: false,
             direct_text_input: false,
@@ -59,6 +62,7 @@ impl PlatformCaps {
         Self {
             card_gpu_bytes: 160 * 1024 * 1024,
             hero_gpu_bytes: 80 * 1024 * 1024,
+            disk_cache_max_bytes: 200 * 1024 * 1024,
             touch_enabled: false,
             pointer_enabled: true,
             direct_text_input: true,
@@ -71,6 +75,7 @@ impl PlatformCaps {
         Self {
             card_gpu_bytes: 96 * 1024 * 1024,
             hero_gpu_bytes: 48 * 1024 * 1024,
+            disk_cache_max_bytes: 128 * 1024 * 1024,
             touch_enabled: false,
             pointer_enabled: false,
             direct_text_input: true,
@@ -83,6 +88,7 @@ impl PlatformCaps {
         Self {
             card_gpu_bytes: 96 * 1024 * 1024,
             hero_gpu_bytes: 48 * 1024 * 1024,
+            disk_cache_max_bytes: 128 * 1024 * 1024,
             touch_enabled: true,
             pointer_enabled: false,
             direct_text_input: true,

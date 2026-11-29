@@ -109,7 +109,7 @@ pub const SUB_LANGS: &[(&str, &str)] = &[
 
 /// Hardcoded behavioral constants (zero bloat settings).
 pub const SEEK_STEP_SECS: f64 = 10.0;
-pub const HOVER_TRAILER_DELAY_SECS: f64 = 5.0;
+pub const HOVER_TRAILER_DELAY_SECS: f64 = 2.5;
 pub const HOVER_TRAILER_VOLUME: u8 = 70;
 pub const SKIP_BUTTON_SECS: f64 = 15.0;
 

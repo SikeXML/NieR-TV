@@ -59,7 +59,13 @@ pub fn draw_settings(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &Text
     } else {
         app.settings.default_addon.clone()
     };
-    let disk_mb = (DiskCache::new(&app.data_dir).total_bytes() + tex.gpu_bytes() as u64) / (1024 * 1024);
+    let disk_mb = (app.disk_cache_bytes + tex.gpu_bytes() as u64) / (1024 * 1024);
+    let cap_mb = app.env.caps.disk_cache_max_bytes / (1024 * 1024);
+    let addons_val = if app.addons_sync_status.is_empty() {
+        format!("{}", app.addons.len())
+    } else {
+        app.addons_sync_status.clone()
+    };
     let share_val = if app.share_logs_status.is_empty() {
         "Upload ›".to_string()
     } else {
@@ -77,12 +83,12 @@ pub fn draw_settings(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &Text
         ("Default Audio", app.settings.audio_label().into(), true),
         ("Picture Size", app.settings.picture_size.label().into(), true),
         ("Auto-play Next", if app.settings.autoplay_next { "On".into() } else { "Off".into() }, true),
-        ("Hover Trailers", if app.settings.hover_trailers { "On".into() } else { "Off".into() }, true),
+        ("Hover Poster", if app.settings.hover_trailers { "On".into() } else { "Off".into() }, true),
         ("Subtitle Language", app.settings.sub_label().into(), true),
         ("Subtitle Size", format!("{}%", app.settings.subtitle_size_pct), true),
         ("Profiles", format!("{} ›", app.profiles.active().name), false),
-        ("Refresh Addons", format!("{}", app.addons.len()), false),
-        ("Clear Cache", format!("{disk_mb} MB"), false),
+        ("Refresh Addons", addons_val, false),
+        ("Clear Cache", format!("{disk_mb} / {cap_mb} MB"), false),
         ("Share Logs", share_val, false),
         ("Log Out", email_val, false),
     ];
@@ -181,10 +187,13 @@ pub fn handle_settings_key(app: &mut App, key: RemoteKey, tex: &mut TextureCache
                 app.screen = Screen::Profiles;
                 app.prof_idx = 0;
             }
-            9 => app.sync_addons_bg(),
+            9 => app.refresh_addons_manual(),
             10 => {
                 DiskCache::new(&app.data_dir).clear();
                 tex.clear_gpu();
+                app.detail_cache.clear();
+                app.detail_cache_order.clear();
+                app.disk_cache_bytes = 0;
             }
             11 => app.trigger_share_logs(),
             12 => app.do_logout(),

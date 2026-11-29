@@ -130,8 +130,70 @@ fn home_item_at(app: &App, row_idx: usize, col_idx: usize) -> Option<MediaItem> 
     None
 }
 
-pub fn focused_home_imdb(app: &App) -> Option<String> {
-    home_item_at(app, app.home_row_idx, app.home_col_idx).map(|m| m.id)
+pub const DISCOVER_COLS: usize = 7;
+
+pub fn focused_home_meta_targets(app: &App) -> (Option<MediaItem>, Vec<MediaItem>) {
+    let rows = home_row_list(app);
+    if rows.is_empty() {
+        return (None, Vec::new());
+    }
+    let ri = app.home_row_idx.min(rows.len() - 1);
+    let focused = home_item_at(app, ri, app.home_col_idx);
+    let mut neighbors = Vec::with_capacity(2);
+    if let Some(next) = home_item_at(app, ri, app.home_col_idx + 1) {
+        neighbors.push(next);
+    }
+    if app.home_col_idx > 0 {
+        if let Some(prev) = home_item_at(app, ri, app.home_col_idx - 1) {
+            neighbors.push(prev);
+        }
+    }
+    (focused, neighbors)
+}
+
+pub fn focused_discover_meta_targets(app: &App) -> (Option<MediaItem>, Vec<MediaItem>) {
+    let focused = app.disc_items.get(app.disc_grid_idx).cloned();
+    let mut neighbors = Vec::with_capacity(2);
+    if let Some(next) = app.disc_items.get(app.disc_grid_idx + 1).cloned() {
+        neighbors.push(next);
+    }
+    if app.disc_grid_idx > 0 {
+        if let Some(prev) = app.disc_items.get(app.disc_grid_idx - 1).cloned() {
+            neighbors.push(prev);
+        }
+    }
+    (focused, neighbors)
+}
+
+pub fn focused_library_meta_targets(app: &App) -> (Option<MediaItem>, Vec<MediaItem>) {
+    let items = app.filtered_library();
+    if items.is_empty() {
+        return (None, Vec::new());
+    }
+    let idx = app.lib_grid_idx.min(items.len() - 1);
+    let to_media = |i: &nier_core::models::LibraryItem| MediaItem {
+        id: i.id.clone(),
+        media_type: i.media_type.clone(),
+        name: i.name.clone(),
+        poster: i.poster.clone(),
+        background: i.background.clone(),
+        ..Default::default()
+    };
+    let focused = items.get(idx).map(|i| to_media(i));
+    let mut neighbors = Vec::with_capacity(1);
+    if let Some(next) = items.get(idx + 1).map(|i| to_media(i)) {
+        neighbors.push(next);
+    }
+    (focused, neighbors)
+}
+
+pub fn focused_search_meta_targets(app: &App) -> (Option<MediaItem>, Vec<MediaItem>) {
+    let focused = app.search_items.get(app.search_grid_idx).cloned();
+    let mut neighbors = Vec::with_capacity(1);
+    if let Some(next) = app.search_items.get(app.search_grid_idx + 1).cloned() {
+        neighbors.push(next);
+    }
+    (focused, neighbors)
 }
 
 fn home_target_scroll_x(is_cw: bool, col_idx: usize) -> f32 {
@@ -160,10 +222,18 @@ pub fn tick_home_scroll(app: &mut App) {
     }
 }
 
-/// Preloads ahead of the user on Home:
-/// - Active row: left & right cards (col-3..col+9) + sharp 1280px hero backdrops (col-2..col+4).
-/// - Next 2 rows down ONLY (ri+1, ri+2): first 8 cards + leading hero backdrops.
+/// Rolling lookahead preloader on Home that actively follows the user:
+/// - Resets stale low-priority jobs behind the user whenever row/column window moves.
+/// - Active row: col-3..col+10 cards + sharp 1280px hero backdrops (col-2..col+4).
+/// - Next 2 rows down (ri+1, ri+2): leading cards AND cards around current col_idx + hero backdrops.
+/// - Previous 1 row up (ri-1): cards around current col_idx so scrolling back up is instant.
 fn preload_home(app: &App, rows: &[HomeRowView<'_>], active_row_idx: usize, tex: &mut TextureCache) {
+    let anchor = (1u64 << 56)
+        | ((active_row_idx as u64) << 32)
+        | (((app.home_col_idx / 4) as u64) << 16)
+        | ((rows.len().min(0xFFFF)) as u64);
+    tex.sync_prefetch_anchor(anchor);
+
     if let Some(rv) = rows.get(active_row_idx) {
         let c_start = app.home_col_idx.saturating_sub(3);
         let c_end = (app.home_col_idx + 10).min(rv.len);
@@ -186,16 +256,47 @@ fn preload_home(app: &App, rows: &[HomeRowView<'_>], active_row_idx: usize, tex:
         }
     }
 
-    // Preload ONLY 2 rows ahead below current row so scrolling down is instant without wasting RAM
+    // Dynamic +2-row rolling buffer below the active row (follows active_row_idx + home_col_idx!)
     for offset in 1..=2 {
         let ri = active_row_idx + offset;
         let Some(rv) = rows.get(ri) else { break };
-        for ci in 0..rv.len.min(8) {
+        let focused_col = app.home_col_idx.min(rv.len.saturating_sub(1));
+        let win_start = focused_col.saturating_sub(3);
+        let win_end = (focused_col + 9).min(rv.len);
+        for ci in win_start..win_end {
             if let Some(it) = home_item_at(app, ri, ci) {
                 tex.prefetch(&it.poster, TexTier::Card);
-                if ci < (3 - offset) {
+                if ci == focused_col || ci == focused_col + 1 {
                     let bg = best_hero_bg(&it);
                     tex.prefetch_fallback(&bg, &it.poster, TexTier::Hero);
+                }
+            }
+        }
+        // Also warm leading cards 0..8 if user is scrolled far right
+        if win_start > 0 {
+            for ci in 0..rv.len.min(8).min(win_start) {
+                if let Some(it) = home_item_at(app, ri, ci) {
+                    tex.prefetch(&it.poster, TexTier::Card);
+                }
+            }
+        }
+    }
+
+    // Warm 1 row above so returning upward is also seamless
+    if active_row_idx > 0 {
+        let ri = active_row_idx - 1;
+        if let Some(rv) = rows.get(ri) {
+            let focused_col = app.home_col_idx.min(rv.len.saturating_sub(1));
+            let win_start = focused_col.saturating_sub(3);
+            let win_end = (focused_col + 8).min(rv.len);
+            for ci in win_start..win_end {
+                if rv.is_cw {
+                    if let Some(cw) = app.cw_cards.get(ci) {
+                        let img = cw_backdrop_url(app, cw);
+                        tex.prefetch_fallback(&img, &cw.item.poster, TexTier::Card);
+                    }
+                } else if let Some(it) = home_item_at(app, ri, ci) {
+                    tex.prefetch(&it.poster, TexTier::Card);
                 }
             }
         }
@@ -222,8 +323,9 @@ pub fn draw_home(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Text
             ui::draw_hero_backdrop(r, tex, &bg, &fi.poster, 1080.0);
         }
     } else {
-        // Subtle scrim over live 5s hover trailer so title & bottom row stay razor legible
-        r.fill_scrim_v(0.0, 520.0, 1920.0, 560.0, palette::Color::rgba(0x16181B, 0.18), palette::BG);
+        // Subtle scrim over live Hover Poster trailer so title & bottom row stay razor legible
+        r.fill_scrim_h(0.0, 0.0, 740.0, 620.0, palette::Color::rgba(0x16181B, 0.72), palette::Color::rgba(0x16181B, 0.0));
+        r.fill_scrim_v(0.0, 520.0, 1920.0, 560.0, palette::Color::rgba(0x16181B, 0.14), palette::BG);
     }
 
     // 2. Floating top nav (strictly hidden when scrolled down from top row)
@@ -477,34 +579,108 @@ fn discover_dropdown_items(app: &App, menu_col: usize) -> (Vec<String>, usize) {
 }
 
 pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut TextureCache) {
+    // Exact same poster card size as Home (232x340) across 7 symmetric columns, + full-bleed 1080p hero bg!
+    let cols = DISCOVER_COLS;
+    let pw = 232.0;
+    let ph = 340.0;
+    let hgap = 30.0;
+    let vgap = 22.0;
+    let focus_row = app.disc_grid_idx / cols;
+    let total_rows = app.disc_items.len().div_ceil(cols);
+    let start_row = focus_row.min(total_rows.saturating_sub(2));
+
+    // Hide filters & top nav automatically once scrolled past the top row!
+    let show_filters = focus_row == 0
+        || app.disc_zone == 0
+        || app.disc_open_menu.is_some()
+        || app.nav_focused
+        || (app.env.caps.pointer_enabled && app.pointer_y < 130.0);
+    let show_nav = focus_row == 0
+        || app.disc_zone == 0
+        || app.nav_focused
+        || (app.env.caps.pointer_enabled && app.pointer_y < 96.0);
+
     let focused_item = app.disc_items.get(app.disc_grid_idx);
-    if let Some(fi) = focused_item {
-        let bg = best_hero_bg(fi);
-        ui::draw_hero_backdrop(r, tex, &bg, &fi.poster, 460.0);
+
+    // 1. Full-bleed 1920x1080 hero backdrop (matches Home) or live Hover Poster trailer
+    if !app.hover_trailer_playing() {
+        if let Some(fi) = focused_item {
+            let bg = best_hero_bg(fi);
+            ui::draw_hero_backdrop(r, tex, &bg, &fi.poster, 1080.0);
+        }
+    } else {
+        r.fill_scrim_h(0.0, 0.0, 740.0, 420.0, palette::Color::rgba(0x16181B, 0.72), palette::Color::rgba(0x16181B, 0.0));
+        r.fill_scrim_v(0.0, 320.0, 1920.0, 760.0, palette::Color::rgba(0x16181B, 0.14), palette::Color::rgba(0x16181B, 0.88));
     }
 
-    ui::draw_floating_nav(app, r, t, 2);
+    // 2. Floating top nav (hidden when scrolled past top row)
+    if show_nav {
+        ui::draw_floating_nav(app, r, t, 2);
+    }
 
-    // Compact Hero Tier above the filter bar
+    // 3. Hero Title + Metadata + Synopsis
     if let Some(fi) = focused_item {
-        t.draw_text(r, &fi.name, 56.0, 86.0, 34.0, 1200.0, true, palette::INK);
-        ui::draw_meta_strip(
-            r,
-            t,
-            56.0,
-            134.0,
-            &fi.imdb_rating,
-            &fi.year,
-            &fi.runtime,
-            &fi.drop_day,
-            fi.ongoing,
-        );
-        if !fi.description.is_empty() {
-            t.draw_text(r, &fi.description, 56.0, 176.0, 21.0, 1100.0, false, palette::INK_DIM);
+        if show_filters {
+            t.draw_text(r, &fi.name, 56.0, 84.0, 38.0, 1100.0, true, palette::INK);
+            ui::draw_meta_strip(
+                r,
+                t,
+                56.0,
+                136.0,
+                &fi.imdb_rating,
+                &fi.year,
+                &fi.runtime,
+                &fi.drop_day,
+                fi.ongoing,
+            );
+            if !fi.description.is_empty() {
+                t.draw_multiline(
+                    r,
+                    &fi.description,
+                    56.0,
+                    180.0,
+                    21.0,
+                    920.0,
+                    2,
+                    false,
+                    palette::INK_DIM,
+                );
+            }
+        } else {
+            let title_y = 72.0;
+            t.draw_multiline(r, &fi.name, 56.0, title_y, 46.0, 880.0, 2, true, palette::INK);
+            let two_lines = t.measure_width(&fi.name, 46.0, true) > 880.0;
+            let meta_y = title_y + if two_lines { 118.0 } else { 66.0 };
+            ui::draw_meta_strip(
+                r,
+                t,
+                56.0,
+                meta_y,
+                &fi.imdb_rating,
+                &fi.year,
+                &fi.runtime,
+                &fi.drop_day,
+                fi.ongoing,
+            );
+            if !fi.description.is_empty() {
+                t.draw_multiline(
+                    r,
+                    &fi.description,
+                    56.0,
+                    meta_y + 44.0,
+                    22.0,
+                    820.0,
+                    if two_lines { 1 } else { 2 },
+                    false,
+                    palette::INK_DIM,
+                );
+            }
         }
     }
 
-    // 3 Real Dropdown Filter Buttons: Type (Movies/Series/Anime), Catalog, Genre
+    // 4. Filter dropdown bar (invisible once scrolled past top row!)
+    let filter_y = 264.0;
+    let filter_h = 42.0;
     let types = app.disc_type_entries();
     let type_label = types
         .get(app.disc_type_idx.min(types.len().saturating_sub(1)))
@@ -521,9 +697,6 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
             .map(|s| s.as_str())
             .unwrap_or("All Genres")
     };
-
-    let filter_y = 224.0;
-    let filter_h = 42.0;
     let tw = (t.measure_width(type_label, 20.0, true) + 52.0).max(146.0);
     let cw = (t.measure_width(cat_label, 20.0, true) + 52.0).clamp(170.0, 380.0);
     let gw = (t.measure_width(genre_label, 20.0, true) + 52.0).clamp(170.0, 320.0);
@@ -531,63 +704,58 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
     let x1 = x0 + tw + 14.0;
     let x2 = x1 + cw + 14.0;
 
-    let filter_active = !app.nav_focused && app.disc_zone == 0 && app.disc_open_menu.is_none();
-    app.record_hit(x0, filter_y, tw, filter_h, HitAction::DiscoverFilter(0));
-    ui::draw_dropdown_btn(
-        r,
-        t,
-        x0,
-        filter_y,
-        tw,
-        filter_h,
-        type_label,
-        true,
-        filter_active && app.disc_filter_col == 0,
-        app.disc_open_menu == Some(0),
-    );
-    app.record_hit(x1, filter_y, cw, filter_h, HitAction::DiscoverFilter(1));
-    ui::draw_dropdown_btn(
-        r,
-        t,
-        x1,
-        filter_y,
-        cw,
-        filter_h,
-        cat_label,
-        true,
-        filter_active && app.disc_filter_col == 1,
-        app.disc_open_menu == Some(1),
-    );
-    app.record_hit(x2, filter_y, gw, filter_h, HitAction::DiscoverFilter(2));
-    ui::draw_dropdown_btn(
-        r,
-        t,
-        x2,
-        filter_y,
-        gw,
-        filter_h,
-        genre_label,
-        app.disc_genre_idx > 0,
-        filter_active && app.disc_filter_col == 2,
-        app.disc_open_menu == Some(2),
-    );
+    if show_filters {
+        let filter_active = !app.nav_focused && app.disc_zone == 0 && app.disc_open_menu.is_none();
+        app.record_hit(x0, filter_y, tw, filter_h, HitAction::DiscoverFilter(0));
+        ui::draw_dropdown_btn(
+            r,
+            t,
+            x0,
+            filter_y,
+            tw,
+            filter_h,
+            type_label,
+            true,
+            filter_active && app.disc_filter_col == 0,
+            app.disc_open_menu == Some(0),
+        );
+        app.record_hit(x1, filter_y, cw, filter_h, HitAction::DiscoverFilter(1));
+        ui::draw_dropdown_btn(
+            r,
+            t,
+            x1,
+            filter_y,
+            cw,
+            filter_h,
+            cat_label,
+            true,
+            filter_active && app.disc_filter_col == 1,
+            app.disc_open_menu == Some(1),
+        );
+        app.record_hit(x2, filter_y, gw, filter_h, HitAction::DiscoverFilter(2));
+        ui::draw_dropdown_btn(
+            r,
+            t,
+            x2,
+            filter_y,
+            gw,
+            filter_h,
+            genre_label,
+            app.disc_genre_idx > 0,
+            filter_active && app.disc_filter_col == 2,
+            app.disc_open_menu == Some(2),
+        );
+    }
 
-    // 2 Full Rows x 6 Columns of portrait posters (fits 100% cleanly on 1080p!)
-    let cols = 6usize;
-    let pw = 276.0;
-    let ph = 350.0;
-    let gap = 22.0;
-    let focus_row = app.disc_grid_idx / cols;
-    let total_rows = app.disc_items.len().div_ceil(cols);
-    let start_row = focus_row.min(total_rows.saturating_sub(2));
-
+    // 5. 2 Full Rows x 7 Columns of Home-sized 232x340 portrait posters (y = 334..1036)
+    let grid_y = 334.0;
     for vr in 0..2 {
         let row = start_row + vr;
         for col in 0..cols {
             let idx = row * cols + col;
             let Some(it) = app.disc_items.get(idx) else { break };
-            let cx = 56.0 + col as f32 * (pw + gap);
-            let cy = 294.0 + vr as f32 * (ph + gap);
+            let cx = 56.0 + col as f32 * (pw + hgap);
+            let cy = grid_y + vr as f32 * (ph + vgap);
             app.record_hit(cx, cy, pw, ph, HitAction::DiscoverCard(idx));
             ui::draw_poster_card(
                 r,
@@ -609,17 +777,34 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
         }
     }
 
-    // Lookahead prefetch: next 2 rows below visible grid + neighboring 1280px Hero backdrops
+    if app.disc_loading_more && focus_row + 2 >= total_rows {
+        t.draw_centered(r, "Loading more…", 0.0, 1044.0, 18.0, 1920.0, false, palette::MUTED);
+    }
+
+    // 6. Rolling +2-row buffer lookahead that actively follows start_row everywhere
+    let anchor = (2u64 << 56)
+        | ((start_row as u64) << 32)
+        | ((app.disc_gen & 0xFFFF) << 16)
+        | ((app.disc_items.len().min(0xFFFF)) as u64);
+    tex.sync_prefetch_anchor(anchor);
     let pre_start = (start_row + 2) * cols;
     let pre_end = ((start_row + 4) * cols).min(app.disc_items.len());
     for it in &app.disc_items[pre_start.min(pre_end)..pre_end] {
         tex.prefetch(&it.poster, TexTier::Card);
+    }
+    if start_row > 0 {
+        let up_start = (start_row - 1) * cols;
+        let up_end = (start_row * cols).min(app.disc_items.len());
+        for it in &app.disc_items[up_start.min(up_end)..up_end] {
+            tex.prefetch(&it.poster, TexTier::Card);
+        }
     }
     for nb in [
         app.disc_grid_idx.saturating_sub(1),
         app.disc_grid_idx + 1,
         app.disc_grid_idx + 2,
         app.disc_grid_idx + cols,
+        app.disc_grid_idx + cols * 2,
     ] {
         if let Some(it) = app.disc_items.get(nb) {
             let bg = best_hero_bg(it);
@@ -627,7 +812,7 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
         }
     }
 
-    // Floating dropdown overlay (rendered cleanly on top of cards)
+    // 7. Floating dropdown overlay (rendered cleanly on top of cards)
     if let Some(menu_col) = app.disc_open_menu {
         let (items, sel) = discover_dropdown_items(app, menu_col);
         let (mx, mw) = match menu_col {
@@ -651,6 +836,7 @@ pub fn draw_discover(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut 
 }
 
 pub fn handle_discover_key(app: &mut App, key: RemoteKey) {
+    app.on_navigation_activity();
     if let Some(menu_col) = app.disc_open_menu {
         let (items, _) = discover_dropdown_items(app, menu_col);
         match key {
@@ -690,7 +876,7 @@ pub fn handle_discover_key(app: &mut App, key: RemoteKey) {
         handle_nav_bar_key(app, key);
         return;
     }
-    let cols = 6usize;
+    let cols = DISCOVER_COLS;
     if app.disc_zone == 0 {
         match key {
             RemoteKey::Up | RemoteKey::Back => app.focus_nav_bar(),
@@ -722,15 +908,21 @@ pub fn handle_discover_key(app: &mut App, key: RemoteKey) {
             }
         }
         RemoteKey::Down => {
+            let total_rows = app.disc_items.len().div_ceil(cols);
+            let cur_row = app.disc_grid_idx / cols;
             if app.disc_grid_idx + cols < app.disc_items.len() {
                 app.disc_grid_idx += cols;
+            } else if cur_row + 1 < total_rows && !app.disc_items.is_empty() {
+                app.disc_grid_idx = app.disc_items.len() - 1;
             }
+            app.maybe_load_more_discover(cols);
         }
         RemoteKey::Left => app.disc_grid_idx = app.disc_grid_idx.saturating_sub(1),
         RemoteKey::Right => {
             if app.disc_grid_idx + 1 < app.disc_items.len() {
                 app.disc_grid_idx += 1;
             }
+            app.maybe_load_more_discover(cols);
         }
         RemoteKey::Ok => {
             if let Some(it) = app.disc_items.get(app.disc_grid_idx).cloned() {
@@ -837,11 +1029,20 @@ pub fn draw_library(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut T
         }
     }
 
-    // Lookahead preload next 2 rows below visible Library grid
+    // Rolling +2-row buffer lookahead on Library (follows start_row everywhere)
+    let anchor = (3u64 << 56) | ((start_row as u64) << 32) | ((items.len().min(0xFFFF)) as u64);
+    tex.sync_prefetch_anchor(anchor);
     let pre_start = (start_row + 2) * cols;
     let pre_end = ((start_row + 4) * cols).min(items.len());
     for it in &items[pre_start.min(pre_end)..pre_end] {
         tex.prefetch(&it.poster, TexTier::Card);
+    }
+    if start_row > 0 {
+        let up_start = (start_row - 1) * cols;
+        let up_end = (start_row * cols).min(items.len());
+        for it in &items[up_start.min(up_end)..up_end] {
+            tex.prefetch(&it.poster, TexTier::Card);
+        }
     }
 
     // Library Sort dropdown overlay
@@ -995,8 +1196,12 @@ pub fn handle_library_key(app: &mut App, key: RemoteKey) {
             }
         }
         RemoteKey::Down => {
+            let total_rows = count.div_ceil(cols);
+            let cur_row = app.lib_grid_idx / cols;
             if app.lib_grid_idx + cols < count {
                 app.lib_grid_idx += cols;
+            } else if cur_row + 1 < total_rows && count > 0 {
+                app.lib_grid_idx = count - 1;
             }
         }
         RemoteKey::Left => app.lib_grid_idx = app.lib_grid_idx.saturating_sub(1),
@@ -1178,7 +1383,12 @@ pub fn draw_search(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Te
         }
     }
 
-    // Lookahead preload next 2 rows of search results
+    // Rolling +2-row buffer lookahead on Search (follows start_row everywhere)
+    let anchor = (4u64 << 56)
+        | ((start_row as u64) << 32)
+        | ((app.search_gen & 0xFFFF) << 16)
+        | ((app.search_items.len().min(0xFFFF)) as u64);
+    tex.sync_prefetch_anchor(anchor);
     let pre_start = (start_row + 2) * 4;
     let pre_end = ((start_row + 4) * 4).min(app.search_items.len());
     for it in &app.search_items[pre_start.min(pre_end)..pre_end] {

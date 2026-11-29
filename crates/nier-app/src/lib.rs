@@ -243,13 +243,38 @@ fn handle_text_tab(app: &mut App, reverse: bool) {
 pub fn tick(app: &mut App, tex: &mut TextureCache) {
     pointer::tick_pointer_hold(app, tex);
     app.poll_link_if_due();
-    app.pump_async();
+    app.pump_async(tex);
+    app.tick_cache_prune();
     app.video.pump();
     app.tick_player();
-    if app.screen == Screen::Home {
-        screens::browse::tick_home_scroll(app);
-        let focus_id = screens::browse::focused_home_imdb(app);
-        app.tick_hover_trailer(focus_id.as_deref());
+    match app.screen {
+        Screen::Home => {
+            screens::browse::tick_home_scroll(app);
+            let (focused, neighbors) = screens::browse::focused_home_meta_targets(app);
+            let focus_id = focused.as_ref().map(|m| m.id.clone());
+            app.tick_hover_trailer(focus_id.as_deref());
+            app.tick_meta_prefetch(focused, &neighbors);
+        }
+        Screen::Discover => {
+            app.maybe_load_more_discover(screens::browse::DISCOVER_COLS);
+            let (focused, neighbors) = screens::browse::focused_discover_meta_targets(app);
+            let focus_id = focused.as_ref().map(|m| m.id.clone());
+            app.tick_hover_trailer(focus_id.as_deref());
+            app.tick_meta_prefetch(focused, &neighbors);
+        }
+        Screen::Library => {
+            let (focused, neighbors) = screens::browse::focused_library_meta_targets(app);
+            app.tick_meta_prefetch(focused, &neighbors);
+        }
+        Screen::Search => {
+            let (focused, neighbors) = screens::browse::focused_search_meta_targets(app);
+            app.tick_meta_prefetch(focused, &neighbors);
+        }
+        Screen::OtherShows => {
+            let focused = app.other_shows_items.get(app.other_shows_idx).cloned();
+            app.tick_meta_prefetch(focused, &[]);
+        }
+        _ => {}
     }
     tex.pump_uploads();
 }

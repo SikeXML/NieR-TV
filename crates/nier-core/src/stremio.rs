@@ -333,7 +333,8 @@ fn collect_addon_catalogs(addons: &[Addon], max_count: usize, include_type_suffi
                 .map(|e| e.options.clone())
                 .filter(|g| !g.is_empty())
                 .unwrap_or_else(|| cat.genres.clone());
-            let supports_skip = cat.extra.iter().any(|e| e.name == "skip");
+            let supports_skip = cat.extra.iter().any(|e| e.name == "skip")
+                || cat.extra_supported.iter().any(|s| s == "skip");
             let base_path = format!(
                 "{base}/catalog/{}/{}",
                 url_encode(&cat.media_type),

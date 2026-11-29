@@ -60,6 +60,8 @@ pub struct AddonCatalog {
     pub name: String,
     #[serde(deserialize_with = "null_default")]
     pub extra: Vec<CatalogExtra>,
+    #[serde(rename = "extraSupported", deserialize_with = "null_default")]
+    pub extra_supported: Vec<String>,
     #[serde(deserialize_with = "null_default")]
     pub genres: Vec<String>,
 }
@@ -96,6 +98,25 @@ impl CatalogDef {
             }
         }
         if skip > 0 && self.supports_skip {
+            parts.push(format!("skip={skip}"));
+        }
+        if parts.is_empty() {
+            format!("{}.json", self.base_path)
+        } else {
+            format!("{}/{}.json", self.base_path, parts.join("&"))
+        }
+    }
+
+    /// Pagination URL builder for infinite Discover scrolling (always requests `skip` when > 0;
+    /// callers deduplicate by ID and stop automatically if an addon ignores `skip`).
+    pub fn build_page_url(&self, genre: Option<&str>, skip: usize) -> String {
+        let mut parts = Vec::new();
+        if let Some(g) = genre {
+            if !g.is_empty() {
+                parts.push(format!("genre={}", crate::http::url_encode(g)));
+            }
+        }
+        if skip > 0 {
             parts.push(format!("skip={skip}"));
         }
         if parts.is_empty() {

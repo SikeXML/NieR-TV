@@ -9,7 +9,7 @@ use crate::stremio::parse_iso_ms;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OngoingInfo {
     pub ongoing: bool,
     pub drop_day_long: String,

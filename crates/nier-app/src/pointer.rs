@@ -380,6 +380,7 @@ fn focus_action(app: &mut App, action: HitAction) {
         }
         HitAction::HomeDismiss => {}
         HitAction::DiscoverFilter(col) => {
+            app.on_navigation_activity();
             app.nav_focused = false;
             app.disc_zone = 0;
             app.disc_filter_col = col.min(2);
@@ -387,7 +388,10 @@ fn focus_action(app: &mut App, action: HitAction) {
         HitAction::DiscoverCard(idx) => {
             app.nav_focused = false;
             app.disc_zone = 1;
-            app.disc_grid_idx = idx;
+            if app.disc_grid_idx != idx {
+                app.on_navigation_activity();
+                app.disc_grid_idx = idx;
+            }
         }
         HitAction::DiscoverMenuItem(idx) => {
             app.disc_menu_idx = idx;
@@ -777,5 +781,112 @@ mod tests {
         crate::dispatch_key(&mut app, RemoteKey::Ok, &mut tex);
         assert_eq!(app.profiles.profiles.len(), 1);
         assert_eq!(app.profiles.profiles[0].id, second_id);
+    }
+
+    #[test]
+    fn instant_detail_cache_discover_pagination_and_addon_feedback() {
+        use crate::state::AsyncMsg;
+        use nier_core::models::{Addon, Episode, MediaItem, MetaDetail};
+        use nier_core::ongoing::OngoingInfo;
+
+        let (mut app, mut tex) = make_desktop_app();
+
+        // 1. Pre-cached MetaDetail opens instantaneously (0ms) with episodes already populated!
+        let show = MediaItem {
+            id: "tt0903747".into(),
+            media_type: "series".into(),
+            name: "Breaking Bad".into(),
+            ..Default::default()
+        };
+        let detail = MetaDetail {
+            item: show.clone(),
+            episodes: vec![
+                Episode {
+                    id: "tt0903747:1:1".into(),
+                    title: "Pilot".into(),
+                    season: 1,
+                    episode: 1,
+                    ..Default::default()
+                },
+                Episode {
+                    id: "tt0903747:1:2".into(),
+                    title: "Cat's in the Bag...".into(),
+                    season: 1,
+                    episode: 2,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = app.tx.send(AsyncMsg::MetaPrefetched {
+            detail,
+            orig_lang: "eng".into(),
+            ongoing: OngoingInfo::default(),
+        });
+        app.pump_async(&mut tex);
+        app.open_detail(show);
+        let meta = app.detail_meta.as_ref().expect("episodes must be ready on frame 1");
+        assert_eq!(meta.episodes.len(), 2);
+        assert_eq!(app.detail_orig_lang, "eng");
+
+        // 2. Discover infinite pagination deduplicates new pages and stops when 0 new items arrive.
+        let gen = app.disc_gen;
+        let page1: Vec<MediaItem> = (0..14)
+            .map(|i| MediaItem {
+                id: format!("tt{i:07}"),
+                media_type: "movie".into(),
+                name: format!("Film {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let _ = app.tx.send(AsyncMsg::DiscoverLoaded { gen, items: page1 });
+        app.pump_async(&mut tex);
+        assert_eq!(app.disc_items.len(), 14);
+        assert!(app.disc_has_more);
+
+        let page2: Vec<MediaItem> = (10..24)
+            .map(|i| MediaItem {
+                id: format!("tt{i:07}"),
+                media_type: "movie".into(),
+                name: format!("Film {i}"),
+                ..Default::default()
+            })
+            .collect();
+        let _ = app.tx.send(AsyncMsg::DiscoverMoreLoaded {
+            gen,
+            page_len: page2.len(),
+            items: page2,
+        });
+        app.pump_async(&mut tex);
+        assert_eq!(app.disc_items.len(), 24);
+        assert!(app.disc_has_more);
+
+        // Repeated page with 0 unseen IDs stops pagination cleanly.
+        let dup_page = vec![MediaItem {
+            id: "tt0000001".into(),
+            media_type: "movie".into(),
+            name: "Film 1".into(),
+            ..Default::default()
+        }];
+        let _ = app.tx.send(AsyncMsg::DiscoverMoreLoaded {
+            gen,
+            page_len: 1,
+            items: dup_page,
+        });
+        app.pump_async(&mut tex);
+        assert_eq!(app.disc_items.len(), 24);
+        assert!(!app.disc_has_more);
+
+        // 3. Refresh Addons reports clear feedback on both success and failure.
+        app.screen = Screen::Settings;
+        app.addons_sync_status = "Refreshing…".into();
+        let _ = app.tx.send(AsyncMsg::AddonsFetched(vec![Addon::default(), Addon::default()]));
+        app.pump_async(&mut tex);
+        assert_eq!(app.addons_sync_status, "Refreshed · 2");
+
+        app.addons_sync_status = "Refreshing…".into();
+        let _ = app.tx.send(AsyncMsg::AddonsFailed("timeout".into()));
+        app.pump_async(&mut tex);
+        assert_eq!(app.addons_sync_status, "Refresh failed");
     }
 }

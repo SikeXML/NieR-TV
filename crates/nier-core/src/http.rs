@@ -38,10 +38,22 @@ pub fn get_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
 }
 
 pub fn post_json(url: &str, body: &serde_json::Value) -> Result<serde_json::Value, String> {
+    post_json_with_headers(url, body, &[])
+}
+
+pub fn post_json_with_headers(
+    url: &str,
+    body: &serde_json::Value,
+    headers: &[(&str, &str)],
+) -> Result<serde_json::Value, String> {
     let payload = serde_json::to_string(body).map_err(|e| e.to_string())?;
-    let mut resp = agent()
+    let mut req = agent()
         .post(url)
-        .header("Content-Type", "application/json")
+        .header("Content-Type", "application/json");
+    for &(k, v) in headers {
+        req = req.header(k, v);
+    }
+    let mut resp = req
         .send(&payload)
         .map_err(|e| format!("POST {url}: {e}"))?;
     let text = resp

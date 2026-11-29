@@ -16,16 +16,27 @@ use nier_core::streams;
 use nier_core::stremio;
 use nier_core::subtitles::{self, RemoteSub, SubCue};
 use nier_core::trailer;
+use nier_gfx::textures::{TexTier, TextureCache};
 use nier_platform::env::PlatformEnv;
 use nier_platform::video::{VideoBackend, VideoState};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
+
+const META_CACHE_TTL_SECS: u64 = 12 * 3600;
+const DETAIL_RAM_CACHE_MAX: usize = 48;
+const CACHE_PRUNE_INTERVAL_SECS: u64 = 180;
+const CACHE_JSON_MAX_AGE_SECS: u64 = 48 * 3600;
+const CACHE_IMG_MAX_AGE_SECS: u64 = 7 * 86400;
+
+fn meta_cache_key(media_type: &str, id: &str) -> String {
+    format!("meta_v1:{media_type}:{id}")
+}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Screen {
@@ -139,13 +150,16 @@ pub enum AsyncMsg {
     LinkPolled(Option<Session>),
     LoginResult(Result<Session, String>),
     AddonsFetched(Vec<Addon>),
+    AddonsFailed(String),
     LibrarySynced(Vec<LibraryItem>),
     HomeCatalog { key: String, title: String, items: Vec<MediaItem> },
     AnimeAiring(Vec<MediaItem>),
     DiscoverLoaded { gen: u64, items: Vec<MediaItem> },
+    DiscoverMoreLoaded { gen: u64, items: Vec<MediaItem>, page_len: usize },
     SearchLoaded { gen: u64, items: Vec<MediaItem> },
     MetaLoaded { gen: u64, detail: MetaDetail, orig_lang: String, ongoing: OngoingInfo },
-    CwMetaLoaded { id: String, item: MediaItem, ongoing: OngoingInfo },
+    MetaPrefetched { detail: MetaDetail, orig_lang: String, ongoing: OngoingInfo },
+    MetaPrefetchFailed(String),
     OtherShowsLoaded { gen: u64, items: Vec<MediaItem> },
     StreamsLoaded { gen: u64, items: Vec<StreamItem> },
     InstantPlayResult { gen: u64, stream: Option<StreamItem>, fallback_all: Vec<StreamItem> },
@@ -155,6 +169,7 @@ pub enum AsyncMsg {
     SubtitleFailed { gen: u64, reason: String },
     SubtitleSynced { gen: u64, offset_s: Option<f64> },
     SkipSegmentsLoaded { gen: u64, segs: Vec<SkipSegment> },
+    CachePruned { removed_files: usize, freed_bytes: u64, remaining_bytes: u64 },
     LogsShared(Result<String, String>),
     P2pReady { gen: u64, url: Option<String> },
 }
@@ -175,6 +190,12 @@ pub struct App {
     pub library: Vec<LibraryItem>,
     pub ongoing_map: HashMap<String, OngoingInfo>,
     pub meta_cache: HashMap<String, MediaItem>,
+    /// Bounded RAM cache of full MetaDetail + resolved orig_lang so clicking a show opens episodes in 0ms.
+    pub detail_cache: HashMap<String, (MetaDetail, String, OngoingInfo)>,
+    pub detail_cache_order: VecDeque<String>,
+    pub meta_prefetch_focus: String,
+    pub meta_prefetch_since: Instant,
+    pub meta_prefetch_inflight: HashSet<String>,
 
     // Top Floating Nav (0=Settings, 1=Search, 2=Discover, 3=Home, 4=Library)
     pub nav_focused: bool,
@@ -207,8 +228,9 @@ pub struct App {
     pub home_scroll_x: f32,
     pub home_cw_menu: bool,
 
-    // Hover trailer state (idle-only 5s, 70% vol, killed immediately on keypress)
+    // Hover Poster trailer state (idle-only, 70% vol, killed immediately on keypress)
     pub hover_focus_id: String,
+    pub hover_finished_id: String,
     pub hover_since: Instant,
     pub hover_active: bool,
     pub hover_gen: u64,
@@ -225,6 +247,9 @@ pub struct App {
     pub disc_items: Vec<MediaItem>,
     pub disc_grid_idx: usize,
     pub disc_gen: u64,
+    pub disc_loading_more: bool,
+    pub disc_has_more: bool,
+    pub disc_skip: usize,
 
     // Library screen
     pub lib_filter_idx: usize,
@@ -302,9 +327,13 @@ pub struct App {
     pub player_last_save: Instant,
     pub player_scrubbing: bool,
 
-    // Settings (13 items)
+    // Settings (13 items) & Smart Global Cache Budget
     pub set_idx: usize,
+    pub addons_sync_status: String,
     pub share_logs_status: String,
+    pub disk_cache_bytes: u64,
+    pub last_cache_prune: Instant,
+    pub cache_prune_in_flight: bool,
 
     // Shared Mouse & Touch hit-test regions recorded each frame
     pub hits: RefCell<Vec<HitZone>>,
@@ -354,6 +383,11 @@ impl App {
             library,
             ongoing_map: HashMap::new(),
             meta_cache: HashMap::new(),
+            detail_cache: HashMap::with_capacity(DETAIL_RAM_CACHE_MAX),
+            detail_cache_order: VecDeque::with_capacity(DETAIL_RAM_CACHE_MAX),
+            meta_prefetch_focus: String::new(),
+            meta_prefetch_since: Instant::now(),
+            meta_prefetch_inflight: HashSet::new(),
             nav_focused: false,
             nav_idx: 3,
             prof_idx: 0,
@@ -377,6 +411,7 @@ impl App {
             home_scroll_x: 0.0,
             home_cw_menu: false,
             hover_focus_id: String::new(),
+            hover_finished_id: String::new(),
             hover_since: Instant::now(),
             hover_active: false,
             hover_gen: 1,
@@ -391,6 +426,9 @@ impl App {
             disc_items: Vec::new(),
             disc_grid_idx: 0,
             disc_gen: 1,
+            disc_loading_more: false,
+            disc_has_more: true,
+            disc_skip: 0,
             lib_filter_idx: 0,
             lib_bar_focus: 0,
             lib_sort: LibSort::Recent,
@@ -458,7 +496,11 @@ impl App {
             player_last_save: Instant::now(),
             player_scrubbing: false,
             set_idx: 0,
+            addons_sync_status: String::new(),
             share_logs_status: String::new(),
+            disk_cache_bytes: 0,
+            last_cache_prune: Instant::now(),
+            cache_prune_in_flight: false,
             hits: RefCell::new(Vec::with_capacity(96)),
             hover_hit: None,
             pointer_y: 540.0,
@@ -469,6 +511,7 @@ impl App {
         };
 
         app.rebuild_cw();
+        app.prune_cache_bg();
         if app.session.is_none() {
             app.request_link_code();
         } else {
@@ -517,8 +560,12 @@ impl App {
             let cache = DiskCache::new(&dir);
             let now = ongoing::now_secs();
             for (id, mtype) in targets {
-                let ckey = format!("cwmeta_v1:{id}");
-                let detail = if let Some(raw) = cache.get_json(&ckey, 12 * 3600) {
+                let ckey = meta_cache_key(&mtype, &id);
+                let legacy_key = format!("cwmeta_v1:{id}");
+                let detail = if let Some(raw) = cache
+                    .get_json(&ckey, META_CACHE_TTL_SECS)
+                    .or_else(|| cache.get_json(&legacy_key, META_CACHE_TTL_SECS))
+                {
                     serde_json::from_str::<MetaDetail>(&raw).ok()
                 } else if let Ok(d) = stremio::fetch_meta(&addons, &mtype, &id) {
                     if let Ok(s) = serde_json::to_string(&d) {
@@ -532,9 +579,10 @@ impl App {
                     let og = ongoing::analyze_ongoing(&d, now);
                     d.item.ongoing = og.ongoing;
                     d.item.drop_day = og.drop_day_long.clone();
-                    let _ = tx.send(AsyncMsg::CwMetaLoaded {
-                        id,
-                        item: d.item,
+                    let orig = orig_lang::resolve_original_language(&cache, &d);
+                    let _ = tx.send(AsyncMsg::MetaPrefetched {
+                        detail: d,
+                        orig_lang: orig,
                         ongoing: og,
                     });
                 }
@@ -543,7 +591,41 @@ impl App {
     }
 
     pub fn hover_trailer_playing(&self) -> bool {
-        self.hover_active && self.video.snapshot().state == VideoState::Playing
+        self.hover_active
+            && matches!(self.screen, Screen::Home | Screen::Discover)
+            && self.video.snapshot().state == VideoState::Playing
+    }
+
+    /// Global smart auto-cache cleaner running asynchronously off the render thread.
+    pub fn prune_cache_bg(&mut self) {
+        if self.cache_prune_in_flight {
+            return;
+        }
+        self.cache_prune_in_flight = true;
+        self.last_cache_prune = Instant::now();
+        let dir = self.data_dir.clone();
+        let max_bytes = self.env.caps.disk_cache_max_bytes;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let stats = DiskCache::new(&dir).prune_to_budget(
+                max_bytes,
+                CACHE_JSON_MAX_AGE_SECS,
+                CACHE_IMG_MAX_AGE_SECS,
+            );
+            let _ = tx.send(AsyncMsg::CachePruned {
+                removed_files: stats.removed_files,
+                freed_bytes: stats.freed_bytes,
+                remaining_bytes: stats.remaining_bytes,
+            });
+        });
+    }
+
+    pub fn tick_cache_prune(&mut self) {
+        if !self.cache_prune_in_flight
+            && self.last_cache_prune.elapsed().as_secs() >= CACHE_PRUNE_INTERVAL_SECS
+        {
+            self.prune_cache_bg();
+        }
     }
 
     pub fn rebuild_cw(&mut self) {
@@ -618,11 +700,23 @@ impl App {
         let Some(ref sess) = self.session else { return };
         let ak = sess.auth_key.clone();
         let tx = self.tx.clone();
-        thread::spawn(move || {
-            if let Ok(addons) = stremio::fetch_addons(&ak) {
+        thread::spawn(move || match stremio::fetch_addons(&ak) {
+            Ok(addons) => {
                 let _ = tx.send(AsyncMsg::AddonsFetched(addons));
             }
+            Err(e) => {
+                let _ = tx.send(AsyncMsg::AddonsFailed(e));
+            }
         });
+    }
+
+    pub fn refresh_addons_manual(&mut self) {
+        if self.session.is_none() {
+            self.addons_sync_status = "Not signed in".into();
+            return;
+        }
+        self.addons_sync_status = "Refreshing…".into();
+        self.sync_addons_bg();
     }
 
     pub fn sync_active_profile_library_bg(&self) {
@@ -694,6 +788,9 @@ impl App {
 
     pub fn refresh_discover_bg(&mut self) {
         self.disc_gen = self.disc_gen.wrapping_add(1);
+        self.disc_loading_more = false;
+        self.disc_has_more = true;
+        self.disc_skip = 0;
         let gen = self.disc_gen;
         let cats = self.disc_catalogs_for_active_type();
         let Some(def) = cats
@@ -701,6 +798,7 @@ impl App {
             .copied()
             .cloned()
         else {
+            self.disc_has_more = false;
             return;
         };
         let genre = if self.disc_genre_idx == 0 {
@@ -708,12 +806,61 @@ impl App {
         } else {
             def.genres.get(self.disc_genre_idx - 1).cloned()
         };
-        let url = def.build_url(genre.as_deref(), 0);
+        let url = def.build_page_url(genre.as_deref(), 0);
         let mtype = def.media_type.clone();
         let tx = self.tx.clone();
         thread::spawn(move || {
-            if let Ok(items) = stremio::fetch_catalog(&url, &mtype) {
-                let _ = tx.send(AsyncMsg::DiscoverLoaded { gen, items });
+            let items = stremio::fetch_catalog(&url, &mtype).unwrap_or_default();
+            let _ = tx.send(AsyncMsg::DiscoverLoaded { gen, items });
+        });
+    }
+
+    /// Infinite-scroll pagination for Discover: triggers automatically within 4 rows of the bottom.
+    pub fn maybe_load_more_discover(&mut self, cols: usize) {
+        if !self.disc_has_more || self.disc_loading_more || self.disc_items.is_empty() {
+            return;
+        }
+        let cols = cols.max(1);
+        let focus_row = self.disc_grid_idx / cols;
+        let total_rows = self.disc_items.len().div_ceil(cols);
+        if focus_row + 4 < total_rows && total_rows >= 4 {
+            return;
+        }
+        let cats = self.disc_catalogs_for_active_type();
+        let Some(def) = cats
+            .get(self.disc_cat_idx.min(cats.len().saturating_sub(1)))
+            .copied()
+            .cloned()
+        else {
+            self.disc_has_more = false;
+            return;
+        };
+        let genre = if self.disc_genre_idx == 0 {
+            None
+        } else {
+            def.genres.get(self.disc_genre_idx - 1).cloned()
+        };
+        self.disc_loading_more = true;
+        let gen = self.disc_gen;
+        let skip = self.disc_skip.max(self.disc_items.len());
+        let url = def.build_page_url(genre.as_deref(), skip);
+        let mtype = def.media_type.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || match stremio::fetch_catalog(&url, &mtype) {
+            Ok(items) => {
+                let page_len = items.len();
+                let _ = tx.send(AsyncMsg::DiscoverMoreLoaded {
+                    gen,
+                    items,
+                    page_len,
+                });
+            }
+            Err(_) => {
+                let _ = tx.send(AsyncMsg::DiscoverMoreLoaded {
+                    gen,
+                    items: Vec::new(),
+                    page_len: 0,
+                });
             }
         });
     }
@@ -734,6 +881,93 @@ impl App {
         });
     }
 
+    fn cache_detail(&mut self, detail: MetaDetail, orig_lang: String, ongoing: OngoingInfo) {
+        let id = detail.item.id.clone();
+        self.meta_cache.insert(id.clone(), detail.item.clone());
+        self.ongoing_map.insert(id.clone(), ongoing.clone());
+        if !self.detail_cache.contains_key(&id) {
+            if self.detail_cache_order.len() >= DETAIL_RAM_CACHE_MAX {
+                if let Some(evict_id) = self.detail_cache_order.pop_front() {
+                    self.detail_cache.remove(&evict_id);
+                }
+            }
+            self.detail_cache_order.push_back(id.clone());
+        }
+        self.detail_cache.insert(id, (detail, orig_lang, ongoing));
+    }
+
+    /// Speculatively prefetches full metadata + episodes for the focused card (+ adjacent neighbors)
+    /// once focus settles for 120ms so clicking a show opens episodes instantaneously (0ms).
+    pub fn tick_meta_prefetch(&mut self, focused: Option<MediaItem>, neighbors: &[MediaItem]) {
+        let Some(focus) = focused else { return };
+        if focus.id.is_empty() {
+            return;
+        }
+        if self.meta_prefetch_focus != focus.id {
+            self.meta_prefetch_focus = focus.id.clone();
+            self.meta_prefetch_since = Instant::now();
+            return;
+        }
+        if self.meta_prefetch_since.elapsed().as_millis() < 120 {
+            return;
+        }
+        if self.meta_prefetch_inflight.len() >= 4 {
+            return;
+        }
+
+        let mut batch: Vec<(String, String)> = Vec::new();
+        for item in std::iter::once(&focus).chain(neighbors.iter().take(2)) {
+            if item.id.is_empty()
+                || self.detail_cache.contains_key(&item.id)
+                || self.meta_prefetch_inflight.contains(&item.id)
+            {
+                continue;
+            }
+            self.meta_prefetch_inflight.insert(item.id.clone());
+            batch.push((item.id.clone(), item.media_type.clone()));
+            if self.meta_prefetch_inflight.len() >= 4 || batch.len() >= 3 {
+                break;
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+
+        let addons = self.addons.clone();
+        let dir = self.data_dir.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let cache = DiskCache::new(&dir);
+            let now = ongoing::now_secs();
+            for (id, mtype) in batch {
+                let ckey = meta_cache_key(&mtype, &id);
+                let detail = if let Some(raw) = cache.get_json(&ckey, META_CACHE_TTL_SECS) {
+                    serde_json::from_str::<MetaDetail>(&raw).ok()
+                } else if let Ok(d) = stremio::fetch_meta(&addons, &mtype, &id) {
+                    if let Ok(s) = serde_json::to_string(&d) {
+                        cache.put_json(&ckey, &s);
+                    }
+                    Some(d)
+                } else {
+                    None
+                };
+                if let Some(mut d) = detail {
+                    let og = ongoing::analyze_ongoing(&d, now);
+                    d.item.ongoing = og.ongoing;
+                    d.item.drop_day = og.drop_day_long.clone();
+                    let orig = orig_lang::resolve_original_language(&cache, &d);
+                    let _ = tx.send(AsyncMsg::MetaPrefetched {
+                        detail: d,
+                        orig_lang: orig,
+                        ongoing: og,
+                    });
+                } else {
+                    let _ = tx.send(AsyncMsg::MetaPrefetchFailed(id));
+                }
+            }
+        });
+    }
+
     pub fn open_detail(&mut self, item: MediaItem) {
         self.stop_hover_trailer();
         if self.screen != Screen::Detail {
@@ -749,6 +983,46 @@ impl App {
         self.detail_ep_idx = 0;
         self.detail_gen = self.detail_gen.wrapping_add(1);
 
+        // Fast path 1 (0ms): already prefetched in RAM!
+        if let Some((detail, orig_lang, _)) = self.detail_cache.get(&item.id).cloned() {
+            let needs_refresh = detail.item.media_type == "series" && detail.episodes.is_empty();
+            self.select_resume_episode(&detail);
+            self.detail_item = detail.item.clone();
+            self.detail_meta = Some(detail);
+            self.detail_orig_lang = orig_lang;
+            if !needs_refresh {
+                return;
+            }
+        } else {
+            // Fast path 2 (<2ms): already cached on disk -> show episodes immediately on frame 1!
+            let cache = DiskCache::new(&self.data_dir);
+            let ckey = meta_cache_key(&item.media_type, &item.id);
+            if let Some(raw) = cache.get_json(&ckey, META_CACHE_TTL_SECS) {
+                if let Ok(mut detail) = serde_json::from_str::<MetaDetail>(&raw) {
+                    let og = ongoing::analyze_ongoing(&detail, ongoing::now_secs());
+                    detail.item.ongoing = og.ongoing;
+                    detail.item.drop_day = og.drop_day_long.clone();
+                    self.select_resume_episode(&detail);
+                    self.detail_item = detail.item.clone();
+                    self.detail_meta = Some(detail.clone());
+                    let gen = self.detail_gen;
+                    let dir = self.data_dir.clone();
+                    let tx = self.tx.clone();
+                    thread::spawn(move || {
+                        let c = DiskCache::new(&dir);
+                        let orig = orig_lang::resolve_original_language(&c, &detail);
+                        let _ = tx.send(AsyncMsg::MetaLoaded {
+                            gen,
+                            detail,
+                            orig_lang: orig,
+                            ongoing: og,
+                        });
+                    });
+                    return;
+                }
+            }
+        }
+
         let gen = self.detail_gen;
         let addons = self.addons.clone();
         let dir = self.data_dir.clone();
@@ -756,6 +1030,9 @@ impl App {
         thread::spawn(move || {
             let cache = DiskCache::new(&dir);
             if let Ok(mut detail) = stremio::fetch_meta(&addons, &item.media_type, &item.id) {
+                if let Ok(s) = serde_json::to_string(&detail) {
+                    cache.put_json(&meta_cache_key(&item.media_type, &item.id), &s);
+                }
                 let og = ongoing::analyze_ongoing(&detail, ongoing::now_secs());
                 detail.item.ongoing = og.ongoing;
                 detail.item.drop_day = og.drop_day_long.clone();
@@ -1146,9 +1423,10 @@ impl App {
         self.library.iter().any(|l| l.id == id && !l.removed && !l.temp)
     }
 
-    /// Idle-only 5s hover trailer logic (0 background work while navigating, killed on first keypress).
+    /// Idle-only Hover Poster trailer logic (0 background work while navigating, killed on first keypress).
     pub fn on_navigation_activity(&mut self) {
         self.stop_hover_trailer();
+        self.hover_finished_id.clear();
         self.hover_since = Instant::now();
     }
 
@@ -1161,20 +1439,55 @@ impl App {
     }
 
     pub fn tick_hover_trailer(&mut self, focused_imdb: Option<&str>) {
-        if !self.settings.hover_trailers || self.screen != Screen::Home || self.nav_focused {
+        if !self.settings.hover_trailers
+            || !matches!(self.screen, Screen::Home | Screen::Discover)
+            || self.nav_focused
+            || self.home_cw_menu
+            || self.disc_open_menu.is_some()
+            || (self.screen == Screen::Discover && self.disc_zone != 1)
+        {
+            if self.hover_active {
+                self.stop_hover_trailer();
+            }
             return;
         }
-        let Some(id) = focused_imdb else { return };
+        let Some(id) = focused_imdb else {
+            if self.hover_active {
+                self.stop_hover_trailer();
+            }
+            return;
+        };
         if !id.starts_with("tt") {
+            if self.hover_active {
+                self.stop_hover_trailer();
+            }
             return;
         }
         if self.hover_focus_id != id {
             self.hover_focus_id = id.to_string();
+            self.hover_finished_id.clear();
             self.hover_since = Instant::now();
             self.stop_hover_trailer();
             return;
         }
-        if !self.hover_active && self.hover_since.elapsed().as_secs_f64() >= HOVER_TRAILER_DELAY_SECS {
+        if self.hover_active {
+            let snap = self.video.snapshot();
+            if matches!(snap.state, VideoState::Ended | VideoState::Error) {
+                if snap.state == VideoState::Error {
+                    log::write_line(
+                        "trailer",
+                        &format!("hover playback error ({id}): {}", snap.error_msg),
+                    );
+                }
+                self.video.unload();
+                self.hover_active = false;
+                self.hover_finished_id = id.to_string();
+            }
+            return;
+        }
+        if self.hover_finished_id != id
+            && self.hover_since.elapsed().as_secs_f64() >= HOVER_TRAILER_DELAY_SECS
+        {
             self.hover_active = true;
             let gen = self.hover_gen;
             let imdb = id.to_string();
@@ -1394,7 +1707,33 @@ impl App {
         true
     }
 
-    pub fn pump_async(&mut self) {
+    fn prefetch_episode_thumbs(detail: &MetaDetail, tex: &mut TextureCache) {
+        if detail.episodes.is_empty() {
+            return;
+        }
+        let fallback = if !detail.item.background.is_empty() {
+            detail.item.background.as_str()
+        } else {
+            detail.item.poster.as_str()
+        };
+        let first_season = detail
+            .episodes
+            .iter()
+            .filter(|e| e.season > 0)
+            .map(|e| e.season)
+            .min()
+            .unwrap_or(1);
+        for ep in detail
+            .episodes
+            .iter()
+            .filter(|e| e.season == first_season)
+            .take(4)
+        {
+            tex.prefetch_fallback(&ep.thumbnail, fallback, TexTier::Card);
+        }
+    }
+
+    pub fn pump_async(&mut self, tex: &mut TextureCache) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 AsyncMsg::LinkCreated(Ok(lc)) => {
@@ -1412,13 +1751,23 @@ impl App {
                     self.login_err = e;
                 }
                 AsyncMsg::AddonsFetched(addons) => {
-                    log::write_line("addons", &format!("synced {} addon(s)", addons.len()));
+                    let count = addons.len();
+                    log::write_line("addons", &format!("synced {count} addon(s)"));
                     stremio::save_addons(&self.data_dir, &addons);
                     self.addons = addons;
+                    if self.addons_sync_status == "Refreshing…" || self.screen == Screen::Settings {
+                        self.addons_sync_status = format!("Refreshed · {count}");
+                    }
                     self.disc_catalogs = stremio::build_discover_catalogs(&self.addons);
                     self.enrich_cw_metadata_bg();
                     self.refresh_home_bg();
                     self.refresh_discover_bg();
+                }
+                AsyncMsg::AddonsFailed(e) => {
+                    log::write_line("addons", &format!("sync failed: {e}"));
+                    if self.addons_sync_status == "Refreshing…" || self.screen == Screen::Settings {
+                        self.addons_sync_status = "Refresh failed".into();
+                    }
                 }
                 AsyncMsg::LibrarySynced(merged) => {
                     log::write_line("sync", &format!("library synced: {} item(s)", merged.len()));
@@ -1440,8 +1789,43 @@ impl App {
                 }
                 AsyncMsg::DiscoverLoaded { gen, items } => {
                     if gen == self.disc_gen {
+                        self.disc_skip = items.len();
+                        self.disc_has_more = !items.is_empty();
+                        self.disc_loading_more = false;
                         self.disc_items = items;
                         self.disc_grid_idx = 0;
+                        if self.disc_items.len() < crate::screens::browse::DISCOVER_COLS * 4 {
+                            self.maybe_load_more_discover(crate::screens::browse::DISCOVER_COLS);
+                        }
+                    }
+                }
+                AsyncMsg::DiscoverMoreLoaded {
+                    gen,
+                    items,
+                    page_len,
+                } => {
+                    if gen == self.disc_gen {
+                        self.disc_loading_more = false;
+                        if page_len == 0 || items.is_empty() {
+                            self.disc_has_more = false;
+                        } else {
+                            let prev_len = self.disc_items.len();
+                            let existing: HashSet<String> =
+                                self.disc_items.iter().map(|i| i.id.clone()).collect();
+                            let mut added = 0usize;
+                            for it in items {
+                                if !existing.contains(&it.id) {
+                                    self.disc_items.push(it);
+                                    added += 1;
+                                }
+                            }
+                            self.disc_skip += page_len;
+                            if added == 0 {
+                                self.disc_has_more = false;
+                            } else if self.disc_items.len() / 80 > prev_len / 80 {
+                                self.prune_cache_bg();
+                            }
+                        }
                     }
                 }
                 AsyncMsg::SearchLoaded { gen, items } => {
@@ -1456,8 +1840,9 @@ impl App {
                     orig_lang,
                     ongoing,
                 } => {
-                    self.meta_cache.insert(detail.item.id.clone(), detail.item.clone());
-                    self.ongoing_map.insert(detail.item.id.clone(), ongoing);
+                    self.meta_prefetch_inflight.remove(&detail.item.id);
+                    Self::prefetch_episode_thumbs(&detail, tex);
+                    self.cache_detail(detail.clone(), orig_lang.clone(), ongoing);
                     self.rebuild_cw();
                     if gen == self.detail_gen {
                         // Auto-select user's resume season & episode (or next episode if >96% done)
@@ -1467,10 +1852,20 @@ impl App {
                         self.detail_orig_lang = orig_lang;
                     }
                 }
-                AsyncMsg::CwMetaLoaded { id, item, ongoing } => {
-                    self.meta_cache.insert(id.clone(), item);
-                    self.ongoing_map.insert(id, ongoing);
+                AsyncMsg::MetaPrefetched {
+                    detail,
+                    orig_lang,
+                    ongoing,
+                } => {
+                    self.meta_prefetch_inflight.remove(&detail.item.id);
+                    if detail.item.id == self.meta_prefetch_focus {
+                        Self::prefetch_episode_thumbs(&detail, tex);
+                    }
+                    self.cache_detail(detail, orig_lang, ongoing);
                     self.rebuild_cw();
+                }
+                AsyncMsg::MetaPrefetchFailed(id) => {
+                    self.meta_prefetch_inflight.remove(&id);
                 }
                 AsyncMsg::OtherShowsLoaded { gen, items } => {
                     if gen == self.other_shows_gen {
@@ -1514,11 +1909,21 @@ impl App {
                         continue;
                     }
                     let Some(u) = url else {
+                        if hover {
+                            self.hover_finished_id = self.hover_focus_id.clone();
+                        }
                         self.hover_active = false;
                         continue;
                     };
-                    if hover && self.screen == Screen::Home && self.hover_active {
+                    if hover
+                        && matches!(self.screen, Screen::Home | Screen::Discover)
+                        && self.hover_active
+                    {
+                        log::write_line("trailer", &format!("hover play {}", self.hover_focus_id));
+                        self.video
+                            .set_video_rect(0, 0, self.env.drawable_w, self.env.drawable_h);
                         self.video.load(&u, 0.0, Some(HOVER_TRAILER_VOLUME));
+                        self.video.apply_aspect(1);
                     } else if !hover {
                         let st = StreamItem {
                             addon_name: "Trailer".into(),
@@ -1620,6 +2025,24 @@ impl App {
                 AsyncMsg::SkipSegmentsLoaded { gen, segs } => {
                     if gen == self.player_gen {
                         self.player_skips = segs;
+                    }
+                }
+                AsyncMsg::CachePruned {
+                    removed_files,
+                    freed_bytes,
+                    remaining_bytes,
+                } => {
+                    self.cache_prune_in_flight = false;
+                    self.disk_cache_bytes = remaining_bytes;
+                    if removed_files > 0 {
+                        log::write_line(
+                            "cache",
+                            &format!(
+                                "auto-pruned {removed_files} file(s), freed {:.1} MB, remaining {:.1} MB",
+                                freed_bytes as f64 / (1024.0 * 1024.0),
+                                remaining_bytes as f64 / (1024.0 * 1024.0)
+                            ),
+                        );
                     }
                 }
                 AsyncMsg::LogsShared(res) => {
@@ -1743,9 +2166,13 @@ impl App {
         stremio::clear_session(&self.data_dir);
         self.session = None;
         self.addons.clear();
+        self.addons_sync_status.clear();
         self.library.clear();
         self.cw_cards.clear();
         self.home_rows.clear();
+        self.detail_cache.clear();
+        self.detail_cache_order.clear();
+        self.meta_prefetch_inflight.clear();
         self.screen = Screen::Login;
         self.nav_focused = false;
         self.request_link_code();
@@ -1893,6 +2320,10 @@ impl App {
             3 => Screen::Home,
             _ => Screen::Library,
         };
+        if self.screen == Screen::Settings {
+            self.addons_sync_status.clear();
+            self.prune_cache_bg();
+        }
         self.text_input_focused =
             self.screen == Screen::Search && self.env.caps.direct_text_input;
     }

@@ -12,8 +12,8 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 
 const MAX_IMG_DOWNLOAD: usize = 5 * 1024 * 1024;
-const UPLOADS_PER_FRAME: usize = 4;
-const WORKER_COUNT: usize = 3;
+const UPLOADS_PER_FRAME: usize = 6;
+const WORKER_COUNT: usize = 4;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum TexTier {
@@ -78,6 +78,7 @@ pub struct TextureCache {
     in_flight: HashSet<TexKey>,
     failed: HashSet<String>,
     last_hero_url: Option<String>,
+    last_prefetch_anchor: u64,
     tick: u64,
     gen: Arc<AtomicU64>,
     queue: Arc<(Mutex<JobQueue>, Condvar)>,
@@ -193,6 +194,7 @@ impl TextureCache {
             in_flight: HashSet::with_capacity(128),
             failed: HashSet::with_capacity(64),
             last_hero_url: None,
+            last_prefetch_anchor: 0,
             tick: 0,
             gen,
             queue,
@@ -204,9 +206,25 @@ impl TextureCache {
     pub fn bump_generation(&mut self) {
         self.gen.fetch_add(1, Ordering::Relaxed);
         self.in_flight.clear();
+        self.last_prefetch_anchor = 0;
         if let Ok(mut guard) = self.queue.0.lock() {
             guard.high.clear();
             guard.low.clear();
+        }
+    }
+
+    /// Synchronizes the rolling lookahead buffer with the user's current scroll position.
+    /// Whenever `anchor` changes (e.g. moving to a new row), drops unstarted stale low-priority
+    /// jobs behind the user so the new +2-row buffer loads at the very front of the queue!
+    pub fn sync_prefetch_anchor(&mut self, anchor: u64) {
+        if self.last_prefetch_anchor == anchor {
+            return;
+        }
+        self.last_prefetch_anchor = anchor;
+        if let Ok(mut guard) = self.queue.0.lock() {
+            while let Some(job) = guard.low.pop_front() {
+                self.in_flight.remove(&job.key);
+            }
         }
     }
 
@@ -376,7 +394,7 @@ impl TextureCache {
             if high_priority {
                 guard.high.push_back(job);
                 self.queue.1.notify_one();
-            } else if guard.low.len() < 96 {
+            } else if guard.low.len() < 128 {
                 guard.low.push_back(job);
                 self.queue.1.notify_one();
             } else {
