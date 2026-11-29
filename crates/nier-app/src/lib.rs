@@ -11,7 +11,7 @@ use nier_gfx::text::TextEngine;
 use nier_gfx::textures::TextureCache;
 use nier_platform::env::VideoPlaneMode;
 use nier_platform::input::{InputEvent, RemoteKey};
-use state::{App, Screen};
+use state::{App, ProfileModal, Screen};
 
 pub const APP_ID: &str = "tv.niertv.app";
 pub const LOGICAL_W: f32 = 1920.0;
@@ -88,7 +88,9 @@ pub fn handle_event(app: &mut App, ev: InputEvent, tex: &mut TextureCache) {
         InputEvent::PointerDown { x, y, button } => {
             pointer::handle_pointer_down(app, x, y, button, tex);
         }
-        InputEvent::PointerUp { x, y, button } => pointer::handle_pointer_up(app, x, y, button),
+        InputEvent::PointerUp { x, y, button } => {
+            pointer::handle_pointer_up(app, x, y, button, tex);
+        }
         InputEvent::TouchTap { x, y } => pointer::handle_touch_tap(app, x, y, tex),
         InputEvent::TouchLongPress { x, y } => pointer::handle_touch_long_press(app, x, y, tex),
         InputEvent::TouchDrag { x, y, dx, dy, finished } => {
@@ -127,7 +129,9 @@ fn handle_text_char(app: &mut App, ch: char) {
                 app.login_pass.push(ch);
             }
         }
-        Screen::Profiles if app.adding_profile => {
+        Screen::Profiles
+            if matches!(app.profile_modal, ProfileModal::Add | ProfileModal::Rename { .. }) =>
+        {
             if app.profile_name_buf.chars().count() < 24 {
                 app.profile_name_buf.push(ch);
             }
@@ -153,7 +157,9 @@ fn handle_text_backspace(app: &mut App) {
                 app.login_pass.pop();
             }
         }
-        Screen::Profiles if app.adding_profile => {
+        Screen::Profiles
+            if matches!(app.profile_modal, ProfileModal::Add | ProfileModal::Rename { .. }) =>
+        {
             app.profile_name_buf.pop();
         }
         _ => {}
@@ -180,18 +186,30 @@ fn handle_text_submit(app: &mut App, tex: &mut TextureCache) {
                 app.submit_email_login();
             }
         }
-        Screen::Profiles if app.adding_profile => {
-            let name = app.profile_name_buf.trim().to_string();
-            if !name.is_empty() {
-                if let Some(id) = app.profiles.add_local_profile(&name).map(|p| p.id.clone()) {
-                    app.profiles.save(&app.data_dir);
-                    app.adding_profile = false;
-                    app.profile_name_buf.clear();
-                    app.text_input_focused = false;
-                    app.select_profile(&id);
+        Screen::Profiles => match app.profile_modal.clone() {
+            ProfileModal::Add => {
+                let name = app.profile_name_buf.trim().to_string();
+                if !name.is_empty() {
+                    if let Some(id) = app.profiles.add_local_profile(&name).map(|p| p.id.clone()) {
+                        app.profiles.save(&app.data_dir);
+                        app.profile_modal = ProfileModal::None;
+                        app.profile_name_buf.clear();
+                        app.text_input_focused = false;
+                        app.select_profile(&id);
+                    }
                 }
             }
-        }
+            ProfileModal::Rename { profile_id } => {
+                let name = app.profile_name_buf.trim().to_string();
+                if !name.is_empty() && app.profiles.rename_profile(&profile_id, &name) {
+                    app.profiles.save(&app.data_dir);
+                }
+                app.profile_modal = ProfileModal::None;
+                app.profile_name_buf.clear();
+                app.text_input_focused = false;
+            }
+            _ => dispatch_key(app, RemoteKey::Ok, tex),
+        },
         _ => dispatch_key(app, RemoteKey::Ok, tex),
     }
 }
@@ -223,6 +241,7 @@ fn handle_text_tab(app: &mut App, reverse: bool) {
 }
 
 pub fn tick(app: &mut App, tex: &mut TextureCache) {
+    pointer::tick_pointer_hold(app, tex);
     app.poll_link_if_due();
     app.pump_async();
     app.video.pump();
@@ -270,7 +289,7 @@ pub fn render(
     app.hits.borrow_mut().clear();
 
     match app.screen {
-        Screen::Profiles => screens::auth::draw_profiles(app, renderer, text),
+        Screen::Profiles => screens::auth::draw_profiles(app, renderer, text, tex),
         Screen::Login => screens::auth::draw_login(app, renderer, text),
         Screen::Home => screens::browse::draw_home(app, renderer, text, tex),
         Screen::Discover => screens::browse::draw_discover(app, renderer, text, tex),

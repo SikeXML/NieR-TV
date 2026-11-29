@@ -110,6 +110,24 @@ pub struct ActiveSkip {
     pub last_tick: Instant,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileModal {
+    None,
+    Add,
+    Menu { profile_idx: usize, sel: usize },
+    Rename { profile_id: String },
+    ChoosePfp { profile_id: String, sel: usize },
+}
+
+#[derive(Debug, Copy, Clone)]
+pub struct PointerHold {
+    pub action: HitAction,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub started_at: Instant,
+    pub fired: bool,
+}
+
 pub struct CatalogRow {
     pub title: String,
     pub key: String,
@@ -164,9 +182,11 @@ pub struct App {
 
     // Profiles screen
     pub prof_idx: usize,
-    pub adding_profile: bool,
+    pub profile_modal: ProfileModal,
     pub profile_name_buf: String,
     pub profile_kb_idx: usize,
+    /// When set, desktop host opens a native image file picker for this profile ID.
+    pub pending_pfp_browse: Option<String>,
 
     // Login screen
     pub login_zone: usize, // 0=email, 1=password, 2=sign in
@@ -290,7 +310,8 @@ pub struct App {
     pub hits: RefCell<Vec<HitZone>>,
     pub hover_hit: Option<HitAction>,
     pub pointer_y: f32,
-    /// Explicit active text-input lock (Login Email/Password, Search bar, New Profile modal).
+    pub pointer_hold: Option<PointerHold>,
+    /// Explicit active text-input lock (Login Email/Password, Search bar, New/Rename Profile modal).
     /// Hovering never mutates this; only clicking, Tab, or keyboard navigation into a text box sets it.
     pub text_input_focused: bool,
 
@@ -336,9 +357,10 @@ impl App {
             nav_focused: false,
             nav_idx: 3,
             prof_idx: 0,
-            adding_profile: false,
+            profile_modal: ProfileModal::None,
             profile_name_buf: String::new(),
             profile_kb_idx: 0,
+            pending_pfp_browse: None,
             login_zone: 0,
             login_editing: false,
             login_kb_idx: 0,
@@ -440,6 +462,7 @@ impl App {
             hits: RefCell::new(Vec::with_capacity(96)),
             hover_hit: None,
             pointer_y: 540.0,
+            pointer_hold: None,
             text_input_focused: initial_text_focus,
             tx,
             rx,
@@ -1829,9 +1852,28 @@ impl App {
             Screen::Search => {
                 self.text_input_focused && !self.nav_focused && self.search_zone != 3
             }
-            Screen::Profiles => self.adding_profile && self.text_input_focused,
+            Screen::Profiles => {
+                matches!(self.profile_modal, ProfileModal::Add | ProfileModal::Rename { .. })
+                    && self.text_input_focused
+            }
             _ => false,
         }
+    }
+
+    pub fn apply_profile_avatar_file(&mut self, profile_id: &str, path: &std::path::Path) -> bool {
+        if self.profiles.set_avatar_from_file(profile_id, path, &self.data_dir) {
+            self.profiles.save(&self.data_dir);
+            self.profile_modal = ProfileModal::None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reload_active_profile_library(&mut self) {
+        self.library = stremio::load_library(&self.profiles.active_library_path(&self.data_dir));
+        self.rebuild_cw();
+        self.sync_active_profile_library_bg();
     }
 
     pub fn switch_nav_tab(&mut self, idx: usize) {

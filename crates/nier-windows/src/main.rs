@@ -99,6 +99,11 @@ fn run_windows() {
         }
 
         nier_app::tick(&mut app, &mut textures);
+        if let Some(pid) = app.pending_pfp_browse.take() {
+            if let Some(path) = win.pick_image_file() {
+                app.apply_profile_avatar_file(&pid, &path);
+            }
+        }
         nier_app::render(&mut app, &mut renderer, &mut text, &mut textures, win.width, win.height);
         win.swap_buffers();
     }

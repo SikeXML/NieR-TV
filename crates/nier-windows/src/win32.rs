@@ -957,6 +957,89 @@ impl Win32Window {
             SwapBuffers(self.hdc);
         }
     }
+
+    /// Opens the native Windows file picker for choosing a custom profile image (PNG/JPG/WebP).
+    pub fn pick_image_file(&self) -> Option<std::path::PathBuf> {
+        #[repr(C)]
+        struct OpenFileNameW {
+            l_struct_size: u32,
+            hwnd_owner: HWND,
+            h_instance: HINSTANCE,
+            lpstr_filter: *const u16,
+            lpstr_custom_filter: *mut u16,
+            n_max_cust_filter: u32,
+            n_filter_index: u32,
+            lpstr_file: *mut u16,
+            n_max_file: u32,
+            lpstr_file_title: *mut u16,
+            n_max_file_title: u32,
+            lpstr_initial_dir: *const u16,
+            lpstr_title: *const u16,
+            flags: u32,
+            n_file_offset: u16,
+            n_file_extension: u16,
+            lpstr_def_ext: *const u16,
+            l_cust_data: isize,
+            lpfn_hook: *const c_void,
+            lp_template_name: *const u16,
+            pv_reserved: *mut c_void,
+            dw_reserved: u32,
+            flags_ex: u32,
+        }
+        type FnGetOpenFileNameW = unsafe extern "system" fn(*mut OpenFileNameW) -> c_int;
+        const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+        const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+        const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+        unsafe {
+            let comdlg = LoadLibraryA(c"comdlg32.dll".as_ptr());
+            if comdlg.is_null() {
+                return None;
+            }
+            let sym = GetProcAddress(comdlg, c"GetOpenFileNameW".as_ptr());
+            if sym.is_null() {
+                return None;
+            }
+            let open_fn: FnGetOpenFileNameW = std::mem::transmute(sym);
+            let mut buf = vec![0u16; 4096];
+            let filter: Vec<u16> = "Images (*.png;*.jpg;*.jpeg;*.webp)\0*.png;*.jpg;*.jpeg;*.webp\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+            let title = to_wide("Choose Profile Picture");
+            let mut ofn = OpenFileNameW {
+                l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+                hwnd_owner: self.hwnd,
+                h_instance: std::ptr::null_mut(),
+                lpstr_filter: filter.as_ptr(),
+                lpstr_custom_filter: std::ptr::null_mut(),
+                n_max_cust_filter: 0,
+                n_filter_index: 1,
+                lpstr_file: buf.as_mut_ptr(),
+                n_max_file: buf.len() as u32,
+                lpstr_file_title: std::ptr::null_mut(),
+                n_max_file_title: 0,
+                lpstr_initial_dir: std::ptr::null(),
+                lpstr_title: title.as_ptr(),
+                flags: OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+                n_file_offset: 0,
+                n_file_extension: 0,
+                lpstr_def_ext: std::ptr::null(),
+                l_cust_data: 0,
+                lpfn_hook: std::ptr::null(),
+                lp_template_name: std::ptr::null(),
+                pv_reserved: std::ptr::null_mut(),
+                dw_reserved: 0,
+                flags_ex: 0,
+            };
+            if open_fn(&mut ofn) != 0 {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                if len > 0 {
+                    return Some(std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len])));
+                }
+            }
+            None
+        }
+    }
 }
 
 impl Drop for Win32Window {

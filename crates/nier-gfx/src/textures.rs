@@ -124,7 +124,20 @@ impl TextureCache {
                         continue;
                     }
 
-                    let raw = if let Some(b) = disk.get_img(&job.key.url) {
+                    let raw = if let Some(local_path) = job.key.url.strip_prefix("file://") {
+                        match std::fs::read(local_path) {
+                            Ok(b) if b.len() <= MAX_IMG_DOWNLOAD => b,
+                            _ => {
+                                let _ = tx.send(DecodedImage {
+                                    key: job.key,
+                                    w: 0,
+                                    h: 0,
+                                    rgba: Vec::new(),
+                                });
+                                continue;
+                            }
+                        }
+                    } else if let Some(b) = disk.get_img(&job.key.url) {
                         b
                     } else if let Ok(b) = get_bytes(&job.key.url, MAX_IMG_DOWNLOAD) {
                         disk.put_img(&job.key.url, &b);

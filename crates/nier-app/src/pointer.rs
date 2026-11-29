@@ -12,9 +12,9 @@
 //!   opens its context action / Streams drawer on desktop; right-clicking elsewhere acts as Back.
 
 use crate::screens;
-use crate::state::{App, PlayerMenu, Screen};
+use crate::state::{App, PlayerMenu, PointerHold, ProfileModal, Screen};
 use nier_gfx::textures::TextureCache;
-use nier_platform::input::{PointerButton, RemoteKey};
+use nier_platform::input::{OkHoldTracker, PointerButton, RemoteKey};
 use nier_platform::video::VideoState;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,9 @@ pub enum HitAction {
     Profile(usize),
     ProfileAdd,
     ProfileInput,
+    ProfileMenuItem(usize),
+    ProfilePfpItem(usize),
+    ProfilePfpBrowse,
     CompactKb(usize),
     LoginZone(usize),
     HomeCard(usize),
@@ -105,6 +108,13 @@ pub fn pointer_cursor_kind(app: &App) -> PointerCursor {
 /// active text-input focus or scroll-driving indices.
 pub fn handle_pointer_move(app: &mut App, x: f32, y: f32) {
     app.pointer_y = y;
+    if let Some(hold) = app.pointer_hold {
+        let dx = x - hold.start_x;
+        let dy = y - hold.start_y;
+        if dx * dx + dy * dy > 24.0 * 24.0 {
+            app.pointer_hold = None;
+        }
+    }
     if app.screen == Screen::Player {
         app.player_osd_until = Instant::now() + Duration::from_secs(4);
         if app.player_scrubbing {
@@ -115,6 +125,23 @@ pub fn handle_pointer_move(app: &mut App, x: f32, y: f32) {
     app.hover_hit = hit_test(app, x, y);
 }
 
+/// Polls an active left-button hold (>= 450ms) and dispatches `RemoteKey::OkHold` cleanly.
+pub fn tick_pointer_hold(app: &mut App, tex: &mut TextureCache) {
+    let should_fire = match app.pointer_hold {
+        Some(h) if !h.fired && h.started_at.elapsed().as_millis() >= OkHoldTracker::HOLD_MS as u128 => {
+            Some(h.action)
+        }
+        _ => None,
+    };
+    if let Some(action) = should_fire {
+        if let Some(ref mut h) = app.pointer_hold {
+            h.fired = true;
+        }
+        focus_action(app, action);
+        crate::dispatch_key(app, RemoteKey::OkHold, tex);
+    }
+}
+
 pub fn handle_pointer_down(
     app: &mut App,
     x: f32,
@@ -123,6 +150,7 @@ pub fn handle_pointer_down(
     tex: &mut TextureCache,
 ) {
     app.pointer_y = y;
+    app.pointer_hold = None;
     app.hover_hit = hit_test(app, x, y);
 
     if button == PointerButton::Secondary {
@@ -154,12 +182,39 @@ pub fn handle_pointer_down(
         }
     }
 
+    // Hold-capable cards (Profiles, CW, Library, Detail Play/Episode) support true hold-click (>= 450ms)
+    // while firing normal tap immediately on release (< 450ms).
+    if let Some(action) = app.hover_hit {
+        if supports_desktop_context_hold(app, action) {
+            focus_action(app, action);
+            app.pointer_hold = Some(PointerHold {
+                action,
+                start_x: x,
+                start_y: y,
+                started_at: Instant::now(),
+                fired: false,
+            });
+            return;
+        }
+    }
+
     activate_at(app, x, y, tex);
 }
 
-pub fn handle_pointer_up(app: &mut App, _x: f32, _y: f32, button: PointerButton) {
+pub fn handle_pointer_up(
+    app: &mut App,
+    _x: f32,
+    _y: f32,
+    button: PointerButton,
+    tex: &mut TextureCache,
+) {
     if button == PointerButton::Primary {
         app.player_scrubbing = false;
+        if let Some(hold) = app.pointer_hold.take() {
+            if !hold.fired {
+                activate_action(app, hold.action, tex);
+            }
+        }
     }
 }
 
@@ -234,6 +289,7 @@ fn scrub_player_to_x(app: &mut App, x: f32, immediate: bool) {
 
 fn supports_desktop_context_hold(app: &App, action: HitAction) -> bool {
     match action {
+        HitAction::Profile(_) => app.profile_modal == ProfileModal::None,
         HitAction::HomeCard(_) => app.home_row_idx == 0 && !app.cw_cards.is_empty(),
         HitAction::LibraryCard(_) => true,
         HitAction::DetailBtn(0) | HitAction::DetailEpisode(_) => true,
@@ -260,8 +316,8 @@ fn dismiss_open_popup(app: &mut App) -> bool {
         app.player_sub_lang_group = None;
         return true;
     }
-    if app.screen == Screen::Profiles && app.adding_profile {
-        app.adding_profile = false;
+    if app.screen == Screen::Profiles && app.profile_modal != ProfileModal::None {
+        app.profile_modal = ProfileModal::None;
         app.profile_name_buf.clear();
         app.text_input_focused = false;
         return true;
@@ -289,6 +345,21 @@ fn focus_action(app: &mut App, action: HitAction) {
         }
         HitAction::ProfileInput => {
             app.text_input_focused = true;
+        }
+        HitAction::ProfileMenuItem(i) => {
+            if let ProfileModal::Menu { ref mut sel, .. } = app.profile_modal {
+                *sel = i;
+            }
+        }
+        HitAction::ProfilePfpItem(i) => {
+            if let ProfileModal::ChoosePfp { ref mut sel, .. } = app.profile_modal {
+                *sel = i;
+            }
+        }
+        HitAction::ProfilePfpBrowse => {
+            if let ProfileModal::ChoosePfp { ref mut sel, .. } = app.profile_modal {
+                *sel = nier_core::profiles::AVATAR_PRESETS.len();
+            }
         }
         HitAction::CompactKb(i) => {
             if app.screen == Screen::Profiles {
@@ -440,6 +511,10 @@ fn activate_at(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
         return;
     };
 
+    activate_action(app, action, tex);
+}
+
+fn activate_action(app: &mut App, action: HitAction, tex: &mut TextureCache) {
     match action {
         HitAction::PopupBackdrop => {
             dismiss_open_popup(app);
@@ -505,7 +580,7 @@ fn activate_at(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
         HitAction::ProfileAdd => {
             app.prof_idx = app.profiles.profiles.len();
             crate::dispatch_key(app, RemoteKey::Ok, tex);
-            if app.adding_profile && app.env.caps.direct_text_input {
+            if app.profile_modal == ProfileModal::Add && app.env.caps.direct_text_input {
                 app.text_input_focused = true;
             }
         }
@@ -639,5 +714,68 @@ mod tests {
         assert!(app.wants_direct_text_input());
         crate::handle_event(&mut app, InputEvent::TextChar('d'), &mut tex);
         assert_eq!(app.search_query, "d");
+    }
+
+    #[test]
+    fn profile_hold_click_menu_respects_primary_vs_normal_options() {
+        let (mut app, mut tex) = make_desktop_app();
+        app.screen = Screen::Profiles;
+        let second_id = app.profiles.add_local_profile("Guest").unwrap().id.clone();
+        app.record_hit(600.0, 370.0, 220.0, 230.0, HitAction::Profile(0));
+        app.record_hit(848.0, 370.0, 220.0, 230.0, HitAction::Profile(1));
+
+        // 1. Hold left-click on Primary profile (index 0) -> opens menu
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 650.0, y: 420.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert!(app.pointer_hold.is_some());
+        if let Some(ref mut h) = app.pointer_hold {
+            h.started_at = Instant::now() - Duration::from_millis(500);
+        }
+        tick_pointer_hold(&mut app, &mut tex);
+        assert_eq!(app.profile_modal, ProfileModal::Menu { profile_idx: 0, sel: 0 });
+        // Primary profile has only 2 options (Rename=0, Choose PFP=1); Down clamps at 1
+        crate::dispatch_key(&mut app, RemoteKey::Down, &mut tex);
+        crate::dispatch_key(&mut app, RemoteKey::Down, &mut tex);
+        assert_eq!(app.profile_modal, ProfileModal::Menu { profile_idx: 0, sel: 1 });
+        // Dismiss cleanly
+        crate::dispatch_key(&mut app, RemoteKey::Back, &mut tex);
+        assert_eq!(app.profile_modal, ProfileModal::None);
+
+        // 2. Hold left-click on Normal profile (index 1) -> all 4 options available
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 900.0, y: 420.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        if let Some(ref mut h) = app.pointer_hold {
+            h.started_at = Instant::now() - Duration::from_millis(500);
+        }
+        tick_pointer_hold(&mut app, &mut tex);
+        assert_eq!(app.profile_modal, ProfileModal::Menu { profile_idx: 1, sel: 0 });
+        // Down twice -> index 2 (Make Primary), OK promotes Guest to primary at index 0
+        crate::dispatch_key(&mut app, RemoteKey::Down, &mut tex);
+        crate::dispatch_key(&mut app, RemoteKey::Down, &mut tex);
+        crate::dispatch_key(&mut app, RemoteKey::Ok, &mut tex);
+        assert_eq!(app.profile_modal, ProfileModal::None);
+        assert_eq!(app.profiles.profiles[0].id, second_id);
+        assert!(app.profiles.profiles[0].is_main);
+
+        // 3. Old primary is now normal at index 1 -> Delete Profile (index 3) removes it!
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 900.0, y: 420.0, button: PointerButton::Secondary },
+            &mut tex,
+        );
+        assert_eq!(app.profile_modal, ProfileModal::Menu { profile_idx: 1, sel: 0 });
+        for _ in 0..3 {
+            crate::dispatch_key(&mut app, RemoteKey::Down, &mut tex);
+        }
+        assert_eq!(app.profile_modal, ProfileModal::Menu { profile_idx: 1, sel: 3 });
+        crate::dispatch_key(&mut app, RemoteKey::Ok, &mut tex);
+        assert_eq!(app.profiles.profiles.len(), 1);
+        assert_eq!(app.profiles.profiles[0].id, second_id);
     }
 }

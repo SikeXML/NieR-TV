@@ -39,7 +39,7 @@ pub fn draw_settings(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &Text
         t.draw_text(r, &s.email, lx, 920.0, 20.0, 360.0, false, palette::MUTED);
     }
     let prof_meta = if app.profiles.active().is_main {
-        format!("{} · Main", app.profiles.active().name)
+        format!("{} · Primary", app.profiles.active().name)
     } else {
         app.profiles.active().name.clone()
     };
