@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "nier-android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jni-sys 0.3.1",
  "nier-app",
@@ -1958,7 +1958,7 @@ dependencies = [
 
 [[package]]
 name = "nier-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nier-core",
  "nier-gfx",
@@ -1968,7 +1968,7 @@ dependencies = [
 
 [[package]]
 name = "nier-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "nier-gfx"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cosmic-text",
  "image",
@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "nier-p2p"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "librqbit",
  "serde_json",
@@ -1998,11 +1998,11 @@ dependencies = [
 
 [[package]]
 name = "nier-platform"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "nier-webos"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "nier-app",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "nier-windows"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "nier-app",
  "nier-core",
