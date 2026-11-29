@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Ultra-minimal, 60 fps native Rust Stremio client</strong> for <strong>LG webOS (3.x–26)</strong>, <strong>Windows (x64)</strong>, and <strong>Android (Android TV + Phones/Tablets)</strong>.<br/>
-  Zero Electron. Zero Chromium webviews. Zero proprietary binaries. Built-in pure-Rust P2P engine.
+  Zero Electron. Zero Chromium webviews. Zero proprietary binaries. Built-in on-demand streaming engine.
 </p>
 
 <p align="center">
@@ -22,10 +22,10 @@ Most Stremio clients on TVs and desktops are heavy Electron or webOS Chromium we
 | Capability | Typical Web / Electron TV Clients | Nier TV |
 |---|---|---|
 | **UI Engine & Footprint** | Chromium / Electron webview (~250–600 MB RAM, GC pauses on TV remotes) | **Native Rust + batched OpenGL (GLES2 / Desktop 3.3 Core)** — locked 60 fps, ~5 MB webOS IPK, tiered GPU texture cache |
-| **BitTorrent P2P Streaming** | Requires external `stremio-server` / Node.js daemon or proprietary closed-source engines | **Built-in pure-Rust `librqbit` P2P engine** — spawned strictly on demand (**0 MB idle RAM** when playing Debrid/HTTPS streams) |
+| **On-Demand Streaming** | Requires external `stremio-server` / Node.js daemon or closed-source engines | **Built-in pure-Rust streaming helper** — spawned strictly on demand (**0 MB idle RAM** when playing direct HTTPS streams) |
 | **Instant Playback** | Click title → wait for every addon → scroll walls of messy stream names | **Tap OK = Instant Play** from your preferred addon & target quality · **Hold OK = Full Streams Drawer** grouped by addon |
 | **Skip Intro / Recap / Credits** | Often missing on major shows or broken on anime (`kitsu:` IDs) | **3-source parallel engine (IntroDB + TheIntroDB v2 + AniSkip via ARM v2)** (~0.15s lookup, 15s pause-aware button, jumps to next episode on end-credits) |
-| **Subtitles & Arabic RTL** | Broken Arabic shaping, boxed captions, flat ungrouped lists, manual guesswork | **Native `cosmic-text` RTL shaping** (`InterVariable` + `NotoSansArabic`), plain white outlined text, **2-level language-grouped picker**, **Auto Sync + Manual Sync (`±0.2s`)** |
+| **Subtitles & Languages** | Broken RTL shaping, boxed captions, flat ungrouped lists, manual guesswork | **Native `cosmic-text` multilingual & RTL shaping**, plain white outlined text, **2-level language-grouped picker**, **Auto Sync + Manual Sync (`±0.2s`)** |
 | **Original Audio Track** | Defaults to random dub tracks or mislabeled `und` tracks | **Automatic original-language resolver** (Cinemeta + AniList/Kitsu + Wikidata `P364`) — picks original audio automatically & skips commentary |
 | **Franchise Discovery** | Generic "Similar" filler rows | **True same-franchise "Other Shows"** — chronological seasons, sequels, OVAs, and movies via ARM v2 + AniList + Kitsu + Wikidata |
 | **Platform Coverage** | Separate codebases per device; older LG TVs abandoned | **One Rust core** across **LG webOS 3.x–26**, **Windows 10/11**, **Android TV / Google TV**, and **Android Phones & Tablets** |
@@ -44,7 +44,7 @@ Every related season, OVA, sequel, and film in chronological order — zero unre
 ![Other Shows Franchise Grid](docs/screenshots/other_shows.jpg)
 
 ### Native Player, Outlined Subtitles & 15s Skip Intro
-Hardware-accelerated playback (LG Luna native plane / `libmpv` 4K HDR OpenGL / Media3 ExoPlayer), bottom-anchored outlined EN/AR RTL subtitles, auto-sync indicator, and pause-aware **Skip Intro / Recap / Credits**.
+Hardware-accelerated playback (LG Luna native plane / `libmpv` 4K HDR OpenGL / Media3 ExoPlayer), bottom-anchored outlined multilingual subtitles, auto-sync indicator, and pause-aware **Skip Intro / Recap / Credits**.
 ![Native Player with Subtitles and Skip Intro](docs/screenshots/player.jpg)
 
 ### Clean Two-Column Settings
@@ -99,10 +99,10 @@ crates/
 ├── nier-core/       # Stremio API, addons, library sync, streams, subtitles, multi-source skip, anime, other_shows
 ├── nier-gfx/        # Batched 2D GL renderer, cosmic-text RTL engine, tiered Card/Hero GPU cache, QR
 ├── nier-app/        # Cross-platform App state, UI primitives, pointer/touch hit-testing, 11 screens
-├── nier-p2p/        # Pure-Rust BitTorrent -> local HTTP Range streamer (library + isolated binary)
+├── nier-p2p/        # Pure-Rust on-demand stream-to-HTTP Range helper (library + isolated binary)
 ├── nier-webos/      # LG webOS SDL2 + GLES2 + Luna media pipeline
 ├── nier-windows/    # Native Win32 + WGL OpenGL 3.3 Core + dynamic libmpv + XInput gamepad
-└── nier-android/    # Android JNI cdylib + Media3 ExoPlayer bridge + in-process on-demand P2P
+└── nier-android/    # Android JNI cdylib + Media3 ExoPlayer bridge + in-process streaming helper
 android/             # Thin Kotlin Android TV (Leanback) + Mobile host app
 ```
 
@@ -141,4 +141,4 @@ bash tools/build-android.sh
 ## License
 
 Licensed under the [GNU General Public License v3.0](LICENSE).
-Bundled fonts (`InterVariable` and `NotoSansArabic`) are distributed under the SIL Open Font License 1.1 (`assets/fonts/`).
+Bundled open-source fonts (`assets/fonts/`) are distributed under the SIL Open Font License 1.1.
