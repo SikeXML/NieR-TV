@@ -66,10 +66,36 @@ All playback, subtitle, profile, addon, and cache controls on one calm screen �
 
 ## Installing
 
-### LG webOS (Dev Mode / Homebrew Channel)
-Install via `ares-install` or on rooted TVs via SSH:
+### LG webOS (Dev Mode / webOS Dev Manager / Homebrew Channel)
+
+#### 1. Pick the right `.ipk` for your TV
+Check **TV Settings → General → System → TV Information → webOS TV Version**:
+- **webOS 24, 25, or 26** (2024+ models, or older OLEDs upgraded to webOS 24+) → download **`tv.niertv.app_<ver>_modern_arm.ipk`**
+- **webOS 3.x – 23** (2016–2023 models) → download **`tv.niertv.app_<ver>_universal_arm.ipk`** *(if unsure, Universal works on older TVs too)*
+
+#### 2. Install it (choose any method)
+
+**Option A — webOS Dev Manager (Easiest, GUI, No Root):**
+1. Install the official **Developer Mode** app from the LG Content Store on your TV and turn on Dev Mode + Key Server.
+2. Open [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop) on Windows/macOS/Linux, connect to your TV, click **Install**, and select either the `modern_arm.ipk` or `universal_arm.ipk` file.
+
+**Option B — Official webOS CLI (`ares-install`):**
 ```bash
-scp dist/tv.niertv.app_*_modern_arm.ipk root@<TV_IP>:/tmp/nier.ipk
+# LG webOS 24–26 (Modern)
+ares-install -d <TV_NAME> tv.niertv.app_*_modern_arm.ipk
+
+# LG webOS 3.x–23 (Universal)
+ares-install -d <TV_NAME> tv.niertv.app_*_universal_arm.ipk
+```
+
+**Option C — Rooted TV (SSH / Homebrew Channel):**
+```bash
+# LG webOS 24–26 (Modern)
+scp tv.niertv.app_*_modern_arm.ipk root@<TV_IP>:/tmp/nier.ipk
+ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{\"id\":\"tv.niertv.app\",\"ipkUrl\":\"/tmp/nier.ipk\",\"subscribe\":true}'"
+
+# LG webOS 3.x–23 (Universal)
+scp tv.niertv.app_*_universal_arm.ipk root@<TV_IP>:/tmp/nier.ipk
 ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{\"id\":\"tv.niertv.app\",\"ipkUrl\":\"/tmp/nier.ipk\",\"subscribe\":true}'"
 ```
 
