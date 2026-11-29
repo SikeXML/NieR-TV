@@ -91,11 +91,19 @@ jobs:
           java-version: "17"
       - name: Install Android NDK r27 & Platform 35
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDK_ROOT="$HOME/android-sdk"
+            ANDROID_HOME="$SDK_ROOT" bash tools/setup-android-sdk.sh
+          else
+            yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMGR" --sdk_root="$SDK_ROOT" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Build Universal Android APK
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           chmod +x tools/*.sh
           CARGO_TARGET_DIR="$PWD/target" bash tools/build-android.sh
