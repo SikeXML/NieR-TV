@@ -1,6 +1,15 @@
 //! Unified Mouse & Touch hit-testing across all 11 screens (shared by Windows & Android).
 //! Widgets record their exact logical 1920x1080 bounds during rendering so pointer/touch
 //! targets never drift from visual geometry.
+//!
+//! Desktop pointer rules:
+//! - Hovering NEVER steals active text-input focus or mutates scroll-driving indices
+//!   (prevents runaway auto-scrolling and Login/Search focus loss).
+//! - Clicking a text box explicitly locks `text_input_focused = true` with a visible caret.
+//! - Clicking outside any open popup/dropdown/modal (`PopupBackdrop`) dismisses it cleanly
+//!   without activating widgets behind it.
+//! - Right-clicking an `OkHold`-capable item (CW card, Library card, Detail Play/Episode)
+//!   opens its context action / Streams drawer on desktop; right-clicking elsewhere acts as Back.
 
 use crate::screens;
 use crate::state::{App, PlayerMenu, Screen};
@@ -10,10 +19,20 @@ use nier_platform::video::VideoState;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum PointerCursor {
+    Arrow,
+    Hand,
+    IBeam,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum HitAction {
+    PopupBackdrop,
+    PopupBody,
     NavTab(usize),
     Profile(usize),
     ProfileAdd,
+    ProfileInput,
     CompactKb(usize),
     LoginZone(usize),
     HomeCard(usize),
@@ -26,6 +45,7 @@ pub enum HitAction {
     LibraryCard(usize),
     LibrarySortItem(usize),
     LibraryActionItem(usize),
+    SearchInput,
     SearchSug(usize),
     SearchKb(usize),
     SearchAct(usize),
@@ -40,6 +60,7 @@ pub enum HitAction {
     PlayerTimeline,
     PlayerCtrl(usize),
     PlayerMenuItem(usize),
+    PlayerSubSyncStep(i8),
     PlayerMenuBack,
     SettingRow(usize),
     Back,
@@ -69,21 +90,29 @@ pub fn hit_test(app: &App, x: f32, y: f32) -> Option<HitAction> {
         .map(|z| z.action)
 }
 
-/// Applies hover focus without activating (desktop mouse UX).
+/// Cursor style for desktop platforms based on the widget currently beneath the pointer.
+pub fn pointer_cursor_kind(app: &App) -> PointerCursor {
+    match app.hover_hit {
+        Some(HitAction::LoginZone(0 | 1) | HitAction::SearchInput | HitAction::ProfileInput) => {
+            PointerCursor::IBeam
+        }
+        Some(HitAction::PopupBackdrop | HitAction::PopupBody) | None => PointerCursor::Arrow,
+        Some(_) => PointerCursor::Hand,
+    }
+}
+
+/// Tracks hover hit for desktop cursor feedback & Player OSD/scrubbing without mutating
+/// active text-input focus or scroll-driving indices.
 pub fn handle_pointer_move(app: &mut App, x: f32, y: f32) {
+    app.pointer_y = y;
     if app.screen == Screen::Player {
-        // Wake OSD smoothly on mouse movement over the player window.
         app.player_osd_until = Instant::now() + Duration::from_secs(4);
         if app.player_scrubbing {
-            scrub_player_to_x(app, x);
+            scrub_player_to_x(app, x, false);
             return;
         }
     }
-
-    let Some(action) = hit_test(app, x, y) else {
-        return;
-    };
-    focus_action(app, action);
+    app.hover_hit = hit_test(app, x, y);
 }
 
 pub fn handle_pointer_down(
@@ -93,7 +122,24 @@ pub fn handle_pointer_down(
     button: PointerButton,
     tex: &mut TextureCache,
 ) {
+    app.pointer_y = y;
+    app.hover_hit = hit_test(app, x, y);
+
     if button == PointerButton::Secondary {
+        if dismiss_open_popup(app) {
+            return;
+        }
+        if let Some(action) = app.hover_hit {
+            if supports_desktop_context_hold(app, action) {
+                focus_action(app, action);
+                crate::dispatch_key(app, RemoteKey::OkHold, tex);
+                return;
+            }
+        }
+        if app.text_input_focused {
+            app.text_input_focused = false;
+            return;
+        }
         crate::dispatch_key(app, RemoteKey::Back, tex);
         return;
     }
@@ -103,7 +149,7 @@ pub fn handle_pointer_down(
             app.player_scrubbing = true;
             app.player_controls_focused = false;
             app.player_osd_until = Instant::now() + Duration::from_secs(5);
-            scrub_player_to_x(app, x);
+            scrub_player_to_x(app, x, true);
             return;
         }
     }
@@ -118,11 +164,12 @@ pub fn handle_pointer_up(app: &mut App, _x: f32, _y: f32, button: PointerButton)
 }
 
 pub fn handle_touch_tap(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
+    app.pointer_y = y;
     if app.screen == Screen::Player && app.player_menu == PlayerMenu::None {
         if let Some(HitAction::PlayerTimeline) = hit_test(app, x, y) {
             app.player_controls_focused = false;
             app.player_osd_until = Instant::now() + Duration::from_secs(5);
-            scrub_player_to_x(app, x);
+            scrub_player_to_x(app, x, true);
             return;
         }
     }
@@ -131,7 +178,9 @@ pub fn handle_touch_tap(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
 
 pub fn handle_touch_long_press(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
     if let Some(action) = hit_test(app, x, y) {
-        focus_action(app, action);
+        if !matches!(action, HitAction::PopupBackdrop | HitAction::PopupBody) {
+            focus_action(app, action);
+        }
     }
     crate::dispatch_key(app, RemoteKey::OkHold, tex);
 }
@@ -145,12 +194,13 @@ pub fn handle_touch_drag(
     finished: bool,
     tex: &mut TextureCache,
 ) {
+    app.pointer_y = y;
     if app.screen == Screen::Player && app.player_menu == PlayerMenu::None {
         if app.player_scrubbing || matches!(hit_test(app, x, y), Some(HitAction::PlayerTimeline)) {
             app.player_scrubbing = !finished;
             app.player_controls_focused = false;
             app.player_osd_until = Instant::now() + Duration::from_secs(5);
-            scrub_player_to_x(app, x);
+            scrub_player_to_x(app, x, finished);
             return;
         }
     }
@@ -168,27 +218,77 @@ pub fn handle_touch_drag(
     }
 }
 
-fn scrub_player_to_x(app: &mut App, x: f32) {
+fn scrub_player_to_x(app: &mut App, x: f32, immediate: bool) {
     let snap = app.video.snapshot();
     if snap.duration_s <= 0.0 {
         return;
     }
     let frac = ((x - 56.0) / 1808.0).clamp(0.0, 1.0) as f64;
     let target = frac * snap.duration_s;
-    app.video.seek_immediate(target);
+    if immediate {
+        app.video.seek_immediate(target);
+    } else {
+        app.video.seek_debounced(target);
+    }
+}
+
+fn supports_desktop_context_hold(app: &App, action: HitAction) -> bool {
+    match action {
+        HitAction::HomeCard(_) => app.home_row_idx == 0 && !app.cw_cards.is_empty(),
+        HitAction::LibraryCard(_) => true,
+        HitAction::DetailBtn(0) | HitAction::DetailEpisode(_) => true,
+        _ => false,
+    }
+}
+
+fn dismiss_open_popup(app: &mut App) -> bool {
+    if app.screen == Screen::Discover && app.disc_open_menu.is_some() {
+        app.disc_open_menu = None;
+        return true;
+    }
+    if app.screen == Screen::Library && (app.lib_sort_open || app.lib_action_menu) {
+        app.lib_sort_open = false;
+        app.lib_action_menu = false;
+        return true;
+    }
+    if app.screen == Screen::Home && app.home_cw_menu {
+        app.home_cw_menu = false;
+        return true;
+    }
+    if app.screen == Screen::Player && app.player_menu != PlayerMenu::None {
+        app.player_menu = PlayerMenu::None;
+        app.player_sub_lang_group = None;
+        return true;
+    }
+    if app.screen == Screen::Profiles && app.adding_profile {
+        app.adding_profile = false;
+        app.profile_name_buf.clear();
+        app.text_input_focused = false;
+        return true;
+    }
+    if app.screen == Screen::Login && app.login_editing {
+        app.login_editing = false;
+        return true;
+    }
+    false
 }
 
 fn focus_action(app: &mut App, action: HitAction) {
     match action {
+        HitAction::PopupBackdrop | HitAction::PopupBody => {}
         HitAction::NavTab(i) => {
             app.nav_focused = true;
             app.nav_idx = i.min(4);
+            app.text_input_focused = false;
         }
         HitAction::Profile(i) => {
             app.prof_idx = i;
         }
         HitAction::ProfileAdd => {
             app.prof_idx = app.profiles.profiles.len();
+        }
+        HitAction::ProfileInput => {
+            app.text_input_focused = true;
         }
         HitAction::CompactKb(i) => {
             if app.screen == Screen::Profiles {
@@ -242,23 +342,32 @@ fn focus_action(app: &mut App, action: HitAction) {
         HitAction::LibraryActionItem(idx) => {
             app.lib_action_idx = idx.min(1);
         }
+        HitAction::SearchInput => {
+            app.nav_focused = false;
+            app.search_zone = 1;
+            app.text_input_focused = true;
+        }
         HitAction::SearchSug(i) => {
             app.nav_focused = false;
+            app.text_input_focused = false;
             app.search_zone = 0;
             app.search_sug_idx = i;
         }
         HitAction::SearchKb(i) => {
             app.nav_focused = false;
+            app.text_input_focused = true;
             app.search_zone = 1;
             app.search_kb_idx = i;
         }
         HitAction::SearchAct(i) => {
             app.nav_focused = false;
+            app.text_input_focused = true;
             app.search_zone = 2;
             app.search_act_idx = i;
         }
         HitAction::SearchCard(idx) => {
             app.nav_focused = false;
+            app.text_input_focused = false;
             app.search_zone = 3;
             app.search_grid_idx = idx;
         }
@@ -283,6 +392,7 @@ fn focus_action(app: &mut App, action: HitAction) {
         HitAction::StreamsTab(i) => {
             app.streams_zone = 0;
             app.streams_addon_idx = i;
+            app.streams_row_idx = 0;
         }
         HitAction::StreamsRow(idx) => {
             app.streams_zone = 1;
@@ -299,6 +409,7 @@ fn focus_action(app: &mut App, action: HitAction) {
         HitAction::PlayerMenuItem(idx) => {
             app.player_menu_idx = idx;
         }
+        HitAction::PlayerSubSyncStep(_) => {}
         HitAction::PlayerMenuBack => {}
         HitAction::SettingRow(i) => {
             app.nav_focused = false;
@@ -311,39 +422,30 @@ fn focus_action(app: &mut App, action: HitAction) {
 fn activate_at(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
     let hit = hit_test(app, x, y);
 
-    // Handle clicking outside popups/dropdowns/player video area cleanly.
     let Some(action) = hit else {
-        if app.screen == Screen::Discover && app.disc_open_menu.is_some() {
-            app.disc_open_menu = None;
-        } else if app.screen == Screen::Library && (app.lib_sort_open || app.lib_action_menu) {
-            app.lib_sort_open = false;
-            app.lib_action_menu = false;
-        } else if app.screen == Screen::Home && app.home_cw_menu {
-            app.home_cw_menu = false;
-        } else if app.screen == Screen::Player {
-            if app.player_menu != PlayerMenu::None {
-                app.player_menu = PlayerMenu::None;
-                app.player_sub_lang_group = None;
-            } else {
-                let snap = app.video.snapshot();
-                let osd_up = Instant::now() < app.player_osd_until
-                    || matches!(snap.state, VideoState::Loading | VideoState::Buffering | VideoState::Paused);
-                if osd_up {
-                    app.video.toggle_pause();
-                    app.player_osd_until = Instant::now() + Duration::from_secs(4);
-                } else {
-                    app.player_osd_until = Instant::now() + Duration::from_secs(4);
-                }
+        // Clicking empty space blurs active text boxes and dismisses popups / toggles Player OSD.
+        app.text_input_focused = false;
+        if dismiss_open_popup(app) {
+            return;
+        }
+        if app.screen == Screen::Player {
+            let snap = app.video.snapshot();
+            let osd_up = Instant::now() < app.player_osd_until
+                || matches!(snap.state, VideoState::Loading | VideoState::Buffering | VideoState::Paused);
+            if osd_up {
+                app.video.toggle_pause();
             }
+            app.player_osd_until = Instant::now() + Duration::from_secs(4);
         }
         return;
     };
 
     match action {
-        HitAction::Back => {
-            crate::dispatch_key(app, RemoteKey::Back, tex);
+        HitAction::PopupBackdrop => {
+            dismiss_open_popup(app);
         }
-        HitAction::PlayerMenuBack => {
+        HitAction::PopupBody => {}
+        HitAction::Back | HitAction::PlayerMenuBack => {
             crate::dispatch_key(app, RemoteKey::Back, tex);
         }
         HitAction::NavTab(i) => {
@@ -363,26 +465,179 @@ fn activate_at(app: &mut App, x: f32, y: f32, tex: &mut TextureCache) {
         HitAction::PlayerSkip => {
             app.execute_active_skip();
         }
+        HitAction::PlayerSubSyncStep(dir) => {
+            app.player_menu_idx = 2;
+            app.step_manual_sub_sync(if dir > 0 { 0.2 } else { -0.2 });
+        }
         HitAction::PlayerCtrl(i) => {
             if let Some(active) = app.player_active_skip.take() {
                 if !app.player_dismissed_skips.contains(&active.idx) {
                     app.player_dismissed_skips.push(active.idx);
                 }
             }
+            app.player_menu = PlayerMenu::None;
+            app.player_sub_lang_group = None;
             app.player_controls_focused = true;
             app.player_osd_focus = i;
             app.player_osd_until = Instant::now() + Duration::from_secs(6);
             screens::player::handle_player_key(app, RemoteKey::Ok);
         }
         HitAction::LoginZone(z) if z <= 1 && app.env.caps.direct_text_input => {
-            // On Windows/Android with physical/IME keyboard, clicking Email or Password focuses
-            // the field directly without forcing the TV D-pad modal keyboard!
+            // Explicitly select Email or Password for direct physical/IME typing.
             app.login_zone = z;
             app.login_editing = false;
+            app.text_input_focused = true;
+        }
+        HitAction::LoginZone(2) => {
+            app.login_zone = 2;
+            app.login_editing = false;
+            app.text_input_focused = false;
+            app.submit_email_login();
+        }
+        HitAction::SearchInput => {
+            app.nav_focused = false;
+            app.search_zone = 1;
+            app.text_input_focused = true;
+        }
+        HitAction::ProfileInput => {
+            app.text_input_focused = true;
+        }
+        HitAction::ProfileAdd => {
+            app.prof_idx = app.profiles.profiles.len();
+            crate::dispatch_key(app, RemoteKey::Ok, tex);
+            if app.adding_profile && app.env.caps.direct_text_input {
+                app.text_input_focused = true;
+            }
         }
         other => {
             focus_action(app, other);
             crate::dispatch_key(app, RemoteKey::Ok, tex);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nier_platform::env::{PlatformCaps, PlatformEnv, PlatformKind};
+    use nier_platform::input::InputEvent;
+    use nier_platform::video::NullVideoBackend;
+
+    fn make_desktop_app() -> (App, TextureCache) {
+        let dir = std::env::temp_dir().join(format!("nier_ptr_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let env = PlatformEnv {
+            kind: PlatformKind::Windows,
+            asset_dir: dir.clone(),
+            data_dir: dir.clone(),
+            cache_dir: dir.clone(),
+            device_name: "TestPC".into(),
+            platform_label: "Windows x64".into(),
+            drawable_w: 1920,
+            drawable_h: 1080,
+            dpi_scale: 1.0,
+            caps: PlatformCaps::windows(),
+        };
+        let tex = TextureCache::new(dir, 1024 * 1024, 1024 * 1024);
+        let app = App::new(env, Box::new(NullVideoBackend::default()));
+        (app, tex)
+    }
+
+    #[test]
+    fn login_click_locks_text_focus_and_hover_never_steals_it() {
+        let (mut app, mut tex) = make_desktop_app();
+        app.screen = Screen::Login;
+        app.text_input_focused = false;
+        app.login_zone = 0;
+        app.record_hit(880.0, 374.0, 520.0, 58.0, HitAction::LoginZone(0));
+        app.record_hit(880.0, 450.0, 520.0, 58.0, HitAction::LoginZone(1));
+        app.record_hit(880.0, 536.0, 200.0, 54.0, HitAction::LoginZone(2));
+
+        // Hovering Password before clicking must NOT enable typing or change login_zone.
+        crate::handle_event(&mut app, InputEvent::PointerMove { x: 920.0, y: 470.0 }, &mut tex);
+        assert_eq!(app.login_zone, 0);
+        assert!(!app.wants_direct_text_input());
+        assert_eq!(pointer_cursor_kind(&app), PointerCursor::IBeam);
+
+        // Clicking Email locks text focus on Email.
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 920.0, y: 400.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert_eq!(app.login_zone, 0);
+        assert!(app.wants_direct_text_input());
+
+        // Moving mouse over Password and Sign In MUST NOT steal focus away from Email!
+        crate::handle_event(&mut app, InputEvent::PointerMove { x: 920.0, y: 470.0 }, &mut tex);
+        crate::handle_event(&mut app, InputEvent::PointerMove { x: 920.0, y: 555.0 }, &mut tex);
+        assert_eq!(app.login_zone, 0);
+        assert!(app.wants_direct_text_input());
+
+        crate::handle_event(&mut app, InputEvent::TextChar('a'), &mut tex);
+        assert_eq!(app.login_email, "a");
+
+        // Tab moves cleanly from Email -> Password and keeps text focus active.
+        crate::handle_event(&mut app, InputEvent::TextTab { reverse: false }, &mut tex);
+        assert_eq!(app.login_zone, 1);
+        assert!(app.wants_direct_text_input());
+        crate::handle_event(&mut app, InputEvent::TextChar('p'), &mut tex);
+        assert_eq!(app.login_pass, "p");
+
+        // Clicking empty space blurs cleanly without closing the desktop app.
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 40.0, y: 40.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert!(!app.wants_direct_text_input());
+        assert!(app.running);
+    }
+
+    #[test]
+    fn popup_backdrop_dismisses_modal_without_clicking_cards_behind_it() {
+        let (mut app, mut tex) = make_desktop_app();
+        app.screen = Screen::Library;
+        app.lib_action_menu = true;
+        app.record_hit(56.0, 220.0, 220.0, 320.0, HitAction::LibraryCard(0));
+        app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+        app.record_hit(720.0, 400.0, 480.0, 210.0, HitAction::PopupBody);
+
+        // Clicking over the background card area hits PopupBackdrop and cleanly closes the menu.
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 120.0, y: 300.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert!(!app.lib_action_menu);
+    }
+
+    #[test]
+    fn search_input_click_enables_typing_and_card_focus_blurs_text_mode() {
+        let (mut app, mut tex) = make_desktop_app();
+        app.switch_nav_tab(1);
+        assert!(app.wants_direct_text_input());
+
+        app.record_hit(56.0, 100.0, 480.0, 54.0, HitAction::SearchInput);
+        app.record_hit(600.0, 160.0, 260.0, 380.0, HitAction::SearchCard(0));
+
+        // Clicking outside blurs Search input.
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 10.0, y: 10.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert!(!app.wants_direct_text_input());
+
+        // Clicking Search box re-focuses it.
+        crate::handle_event(
+            &mut app,
+            InputEvent::PointerDown { x: 150.0, y: 125.0, button: PointerButton::Primary },
+            &mut tex,
+        );
+        assert!(app.wants_direct_text_input());
+        crate::handle_event(&mut app, InputEvent::TextChar('d'), &mut tex);
+        assert_eq!(app.search_query, "d");
     }
 }

@@ -3,7 +3,8 @@
 
 #[cfg(windows)]
 fn run_windows() {
-    use nier_app::state::{App, Screen};
+    use nier_app::pointer::{pointer_cursor_kind, PointerCursor};
+    use nier_app::state::{App, PlayerMenu, Screen};
     use nier_app::{APP_ID, LOGICAL_H, LOGICAL_W};
     use nier_core::log;
     use nier_gfx::renderer::Renderer;
@@ -60,31 +61,41 @@ fn run_windows() {
     let mut muted = false;
 
     while app.running {
-        let text_mode = match app.screen {
-            Screen::Search => true,
-            Screen::Login => app.login_zone <= 1,
-            Screen::Profiles => app.adding_profile,
-            _ => false,
-        };
-
-        for act in win.poll_actions(text_mode, &mut hold, LOGICAL_W, LOGICAL_H) {
-            match act {
-                WindowAction::ToggleFullscreen => win.toggle_fullscreen(),
-                WindowAction::ToggleMute => {
-                    muted = !muted;
-                    app.video.set_volume(if muted { 0 } else { 100 });
+        for raw in win.drain_raw_events() {
+            let text_mode = app.wants_direct_text_input();
+            let player_space_pauses =
+                app.screen == Screen::Player && app.player_menu == PlayerMenu::None;
+            for act in win.translate_event(
+                raw,
+                text_mode,
+                player_space_pauses,
+                &mut hold,
+                LOGICAL_W,
+                LOGICAL_H,
+            ) {
+                match act {
+                    WindowAction::ToggleFullscreen => win.toggle_fullscreen(),
+                    WindowAction::ToggleMute => {
+                        muted = !muted;
+                        app.video.set_volume(if muted { 0 } else { 100 });
+                    }
+                    WindowAction::Input(ev) => nier_app::handle_event(&mut app, ev, &mut textures),
                 }
-                WindowAction::Input(ev) => nier_app::handle_event(&mut app, ev, &mut textures),
             }
         }
+
+        let cur = pointer_cursor_kind(&app);
+        win.set_cursor_kind(cur == PointerCursor::IBeam, cur == PointerCursor::Hand);
 
         let now_ms = unsafe { GetTickCount() };
         if hold.poll_hold(now_ms) {
             nier_app::dispatch_key(&mut app, RemoteKey::OkHold, &mut textures);
         }
 
-        for gk in gamepad.poll() {
-            nier_app::dispatch_key(&mut app, gk, &mut textures);
+        if win.is_focused() {
+            for gk in gamepad.poll() {
+                nier_app::dispatch_key(&mut app, gk, &mut textures);
+            }
         }
 
         nier_app::tick(&mut app, &mut textures);

@@ -39,6 +39,8 @@ pub enum InputEvent {
     TextBackspace,
     /// Direct Enter / submit in active text input field.
     TextSubmit,
+    /// Tab / Shift+Tab focus cycle inside forms (desktop keyboards).
+    TextTab { reverse: bool },
     /// Pointer hover position in logical 1920x1080 coordinates.
     PointerMove { x: f32, y: f32 },
     /// Pointer button press in logical 1920x1080 coordinates.
@@ -89,6 +91,14 @@ impl ViewportRect {
             let vy = (dh - vh) / 2;
             Self { x: 0, y: vy, w: dw, h: vh.max(1) }
         }
+    }
+
+    /// Returns true if `(px, py)` lies inside the active aspect-fitted viewport (outside letterbox bars).
+    pub fn contains_physical(self, px: f32, py: f32) -> bool {
+        px >= self.x as f32
+            && px <= (self.x + self.w) as f32
+            && py >= self.y as f32
+            && py <= (self.y + self.h) as f32
     }
 
     /// Maps top-left physical pixel coordinates into logical coordinates, clamped to the viewport.
@@ -144,6 +154,12 @@ impl OkHoldTracker {
         let was_hold = self.fired_hold;
         self.fired_hold = false;
         was_down && !was_hold
+    }
+
+    /// Clears any in-flight key hold (e.g. on focus loss or entering text input mode).
+    pub fn reset(&mut self) {
+        self.down_at_ms = None;
+        self.fired_hold = false;
     }
 }
 

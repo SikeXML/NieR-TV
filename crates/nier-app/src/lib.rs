@@ -72,6 +72,7 @@ pub fn handle_event(app: &mut App, ev: InputEvent, tex: &mut TextureCache) {
         InputEvent::TextChar(ch) => handle_text_char(app, ch),
         InputEvent::TextBackspace => handle_text_backspace(app),
         InputEvent::TextSubmit => handle_text_submit(app, tex),
+        InputEvent::TextTab { reverse } => handle_text_tab(app, reverse),
         InputEvent::Scroll { dx, dy } => {
             if dy > 0.0 {
                 dispatch_key(app, RemoteKey::Up, tex);
@@ -110,11 +111,12 @@ pub fn handle_event(app: &mut App, ev: InputEvent, tex: &mut TextureCache) {
 }
 
 fn handle_text_char(app: &mut App, ch: char) {
-    if ch.is_control() {
+    if ch.is_control() || !app.wants_direct_text_input() {
         return;
     }
     match app.screen {
         Screen::Search => {
+            app.nav_focused = false;
             app.search_query.push(ch);
             app.refresh_search_bg();
         }
@@ -126,7 +128,7 @@ fn handle_text_char(app: &mut App, ch: char) {
             }
         }
         Screen::Profiles if app.adding_profile => {
-            if app.profile_name_buf.len() < 24 {
+            if app.profile_name_buf.chars().count() < 24 {
                 app.profile_name_buf.push(ch);
             }
         }
@@ -135,6 +137,9 @@ fn handle_text_char(app: &mut App, ch: char) {
 }
 
 fn handle_text_backspace(app: &mut App) {
+    if !app.wants_direct_text_input() {
+        return;
+    }
     match app.screen {
         Screen::Search => {
             if app.search_query.pop().is_some() {
@@ -157,13 +162,21 @@ fn handle_text_backspace(app: &mut App) {
 
 fn handle_text_submit(app: &mut App, tex: &mut TextureCache) {
     match app.screen {
-        Screen::Search => app.refresh_search_bg(),
+        Screen::Search => {
+            if app.nav_focused || app.search_zone == 0 || app.search_zone == 3 {
+                dispatch_key(app, RemoteKey::Ok, tex);
+            } else {
+                app.refresh_search_bg();
+            }
+        }
         Screen::Login => {
             if app.login_editing {
                 app.login_editing = false;
             } else if app.login_zone == 0 {
                 app.login_zone = 1;
+                app.text_input_focused = app.env.caps.direct_text_input;
             } else {
+                app.text_input_focused = false;
                 app.submit_email_login();
             }
         }
@@ -174,11 +187,38 @@ fn handle_text_submit(app: &mut App, tex: &mut TextureCache) {
                     app.profiles.save(&app.data_dir);
                     app.adding_profile = false;
                     app.profile_name_buf.clear();
+                    app.text_input_focused = false;
                     app.select_profile(&id);
                 }
             }
         }
         _ => dispatch_key(app, RemoteKey::Ok, tex),
+    }
+}
+
+fn handle_text_tab(app: &mut App, reverse: bool) {
+    match app.screen {
+        Screen::Login if !app.login_editing => {
+            app.login_zone = if reverse {
+                (app.login_zone + 2) % 3
+            } else {
+                (app.login_zone + 1) % 3
+            };
+            app.text_input_focused = app.env.caps.direct_text_input && app.login_zone <= 1;
+        }
+        Screen::Search => {
+            if app.text_input_focused && !app.search_items.is_empty() {
+                app.text_input_focused = false;
+                app.nav_focused = false;
+                app.search_zone = 3;
+                app.search_grid_idx = app.search_grid_idx.min(app.search_items.len() - 1);
+            } else {
+                app.nav_focused = false;
+                app.search_zone = 1;
+                app.text_input_focused = app.env.caps.direct_text_input;
+            }
+        }
+        _ => {}
     }
 }
 

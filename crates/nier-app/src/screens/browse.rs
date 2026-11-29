@@ -210,8 +210,10 @@ pub fn draw_home(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Text
         app.home_row_idx.min(rows.len() - 1)
     };
     let focused_item = home_item_at(app, active_row_idx, app.home_col_idx);
-    // Top nav buttons hide automatically when scrolling down from row 0
-    let show_nav = active_row_idx == 0 || app.nav_focused;
+    // Top nav buttons hide automatically when scrolling down from row 0 (revealed near top on desktop pointer)
+    let show_nav = active_row_idx == 0
+        || app.nav_focused
+        || (app.env.caps.pointer_enabled && app.pointer_y < 96.0);
 
     // 1. Full-screen cinematic hero backdrop behind the single bottom row
     if !app.hover_trailer_playing() {
@@ -365,6 +367,8 @@ pub fn draw_home(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Text
 
     // Hold-OK Continue Watching Dismiss overlay
     if app.home_cw_menu {
+        app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+        app.record_hit(760.0, 440.0, 400.0, 150.0, HitAction::PopupBody);
         r.fill_rect(760.0, 440.0, 400.0, 150.0, palette::PANEL);
         r.stroke_rect(760.0, 440.0, 400.0, 150.0, 1.5, palette::LINE_HI);
         t.draw_centered(r, "Continue Watching", 760.0, 464.0, 22.0, 400.0, true, palette::INK_DIM);
@@ -863,6 +867,8 @@ pub fn draw_library(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut T
 
     // Hold-OK Library action overlay (Mark Watched/Unwatched, Remove)
     if app.lib_action_menu {
+        app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+        app.record_hit(720.0, 400.0, 480.0, 210.0, HitAction::PopupBody);
         r.fill_rect(720.0, 400.0, 480.0, 210.0, palette::PANEL);
         r.stroke_rect(720.0, 400.0, 480.0, 210.0, 1.5, palette::LINE_HI);
         app.record_hit(744.0, 434.0, 432.0, 56.0, HitAction::LibraryActionItem(0));
@@ -1033,11 +1039,45 @@ pub fn draw_search(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Te
     let lx = 56.0;
     let lw = 480.0;
 
-    // Query display box
-    r.fill_rect(lx, 100.0, lw, 54.0, palette::PANEL);
-    r.stroke_rect(lx, 100.0, lw, 54.0, 1.0, palette::LINE_HI);
-    let q_disp = format!("{}|", app.search_query);
-    t.draw_text(r, &q_disp, lx + 16.0, 114.0, 26.0, lw - 32.0, false, palette::INK);
+    // Query display box (clickable on desktop/mobile to lock direct text entry)
+    let search_typing = app.wants_direct_text_input()
+        || (!app.env.caps.direct_text_input && !app.nav_focused && app.search_zone <= 2);
+    let search_hover = app.hover_hit == Some(HitAction::SearchInput);
+    app.record_hit(lx, 100.0, lw, 54.0, HitAction::SearchInput);
+    r.fill_rect(
+        lx,
+        100.0,
+        lw,
+        54.0,
+        if search_typing { palette::SURFACE_HI } else { palette::PANEL },
+    );
+    r.stroke_rect(
+        lx,
+        100.0,
+        lw,
+        54.0,
+        if search_typing { 2.0 } else { 1.0 },
+        if search_typing {
+            palette::INK
+        } else if search_hover {
+            palette::LINE_HI
+        } else {
+            palette::LINE
+        },
+    );
+    let q_disp = if search_typing {
+        format!("{}|", app.search_query)
+    } else if app.search_query.is_empty() {
+        "Search".to_string()
+    } else {
+        app.search_query.clone()
+    };
+    let q_col = if app.search_query.is_empty() && !search_typing {
+        palette::MUTED
+    } else {
+        palette::INK
+    };
+    t.draw_text(r, &q_disp, lx + 16.0, 114.0, 26.0, lw - 32.0, false, q_col);
 
     // Horizontal quick suggestions right underneath (top 3 results, 1 tap above keyboard)
     let mut sx = lx;
@@ -1162,6 +1202,7 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                     app.search_sug_idx += 1;
                 } else if !app.search_items.is_empty() {
                     app.search_zone = 3;
+                    app.text_input_focused = false;
                 }
             }
             RemoteKey::Ok => {
@@ -1176,7 +1217,9 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                 if app.search_kb_idx < 6 {
                     if !app.search_items.is_empty() {
                         app.search_zone = 0;
+                        app.text_input_focused = false;
                     } else {
+                        app.text_input_focused = false;
                         app.focus_nav_bar();
                     }
                 } else {
@@ -1195,6 +1238,7 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
             RemoteKey::Right => {
                 if app.search_kb_idx % 6 == 5 && !app.search_items.is_empty() {
                     app.search_zone = 3;
+                    app.text_input_focused = false;
                 } else if app.search_kb_idx + 1 < SEARCH_KEYS.len() {
                     app.search_kb_idx += 1;
                 }
@@ -1204,7 +1248,13 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                 app.search_query.push(ch);
                 app.refresh_search_bg();
             }
-            RemoteKey::Back => app.focus_nav_bar(),
+            RemoteKey::Back => {
+                if app.text_input_focused {
+                    app.text_input_focused = false;
+                } else {
+                    app.focus_nav_bar();
+                }
+            }
             _ => {}
         },
         2 => match key {
@@ -1213,6 +1263,7 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
             RemoteKey::Right => {
                 if app.search_act_idx == 2 && !app.search_items.is_empty() {
                     app.search_zone = 3;
+                    app.text_input_focused = false;
                 } else {
                     app.search_act_idx = (app.search_act_idx + 1).min(2);
                 }
@@ -1227,7 +1278,10 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                 }
                 app.refresh_search_bg();
             }
-            RemoteKey::Back => app.focus_nav_bar(),
+            RemoteKey::Back => {
+                app.text_input_focused = false;
+                app.focus_nav_bar();
+            }
             _ => {}
         },
         _ => match key {
@@ -1246,6 +1300,7 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
             RemoteKey::Left => {
                 if app.search_grid_idx % 4 == 0 {
                     app.search_zone = 1;
+                    app.text_input_focused = app.env.caps.direct_text_input;
                 } else {
                     app.search_grid_idx -= 1;
                 }
@@ -1260,7 +1315,10 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                     app.open_detail(it);
                 }
             }
-            RemoteKey::Back => app.search_zone = 1,
+            RemoteKey::Back => {
+                app.search_zone = 1;
+                app.text_input_focused = app.env.caps.direct_text_input;
+            }
             _ => {}
         },
     }
@@ -1275,6 +1333,8 @@ pub fn handle_nav_bar_key(app: &mut App, key: RemoteKey) {
         RemoteKey::Back => {
             if app.screen != Screen::Home {
                 app.switch_nav_tab(3);
+            } else if app.env.caps.pointer_enabled {
+                app.nav_focused = false;
             } else {
                 app.running = false;
             }

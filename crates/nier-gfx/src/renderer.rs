@@ -247,6 +247,8 @@ impl Renderer {
         unsafe {
             gl::glBindFramebuffer(gl::GL_FRAMEBUFFER, 0);
             gl::glDisable(gl::GL_SCISSOR_TEST);
+            gl::glDisable(gl::GL_DEPTH_TEST);
+            gl::glDisable(gl::GL_CULL_FACE);
             gl::glViewport(self.viewport.x, self.viewport.y, self.viewport.w, self.viewport.h);
             gl::glEnable(gl::GL_BLEND);
             gl::glBlendFunc(gl::GL_SRC_ALPHA, gl::GL_ONE_MINUS_SRC_ALPHA);

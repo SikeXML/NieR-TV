@@ -28,8 +28,8 @@ type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 const CS_OWNDC: u32 = 0x0020;
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
+const WS_MAXIMIZE: u32 = 0x0100_0000;
 const WS_POPUP: u32 = 0x8000_0000;
-const WS_VISIBLE: u32 = 0x1000_0000;
 const CW_USEDEFAULT: c_int = -2147483648;
 const SW_SHOW: c_int = 5;
 const GWL_STYLE: c_int = -16;
@@ -40,30 +40,46 @@ const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOZORDER: u32 = 0x0004;
 const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
 const IDC_ARROW: usize = 32512;
+const IDC_IBEAM: usize = 32513;
+const IDC_HAND: usize = 32649;
+const HTCLIENT: isize = 1;
 const PM_REMOVE: u32 = 0x0001;
+const CF_UNICODETEXT: u32 = 13;
+const SC_KEYMENU: usize = 0xF100;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
+const WM_SETFOCUS: u32 = 0x0007;
+const WM_KILLFOCUS: u32 = 0x0008;
 const WM_CLOSE: u32 = 0x0010;
+const WM_QUIT: u32 = 0x0012;
+const WM_SETCURSOR: u32 = 0x0020;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
 const WM_CHAR: u32 = 0x0102;
 const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSCHAR: u32 = 0x0106;
+const WM_SYSCOMMAND: u32 = 0x0112;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
 const WM_RBUTTONDOWN: u32 = 0x0204;
 const WM_MOUSEWHEEL: u32 = 0x020A;
 const WM_MOUSEHWHEEL: u32 = 0x020E;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 
 const VK_BACK: usize = 0x08;
+const VK_TAB: usize = 0x09;
 const VK_RETURN: usize = 0x0D;
+const VK_SHIFT: c_int = 0x10;
+const VK_CONTROL: c_int = 0x11;
 const VK_ESCAPE: usize = 0x1B;
 const VK_SPACE: usize = 0x20;
 const VK_LEFT: usize = 0x25;
 const VK_UP: usize = 0x26;
 const VK_RIGHT: usize = 0x27;
 const VK_DOWN: usize = 0x28;
+const VK_DELETE: usize = 0x2E;
 const VK_F11: usize = 0x7A;
 const VK_BROWSER_BACK: usize = 0xA6;
 const VK_MEDIA_NEXT_TRACK: usize = 0xB0;
@@ -214,6 +230,13 @@ extern "system" {
     fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> c_int;
     fn AdjustWindowRect(lpRect: *mut RECT, dwStyle: u32, bMenu: c_int) -> c_int;
     fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: *const u16) -> HCURSOR;
+    fn SetCursor(hCursor: HCURSOR) -> HCURSOR;
+    fn GetKeyState(nVirtKey: c_int) -> i16;
+    fn OpenClipboard(hWndNewOwner: HWND) -> c_int;
+    fn GetClipboardData(uFormat: u32) -> *mut c_void;
+    fn CloseClipboard() -> c_int;
+    fn GlobalLock(hMem: *mut c_void) -> *const c_void;
+    fn GlobalUnlock(hMem: *mut c_void) -> c_int;
     fn CreateIconFromResourceEx(
         presbits: *const u8,
         dwResSize: u32,
@@ -270,21 +293,48 @@ pub unsafe fn gl_get_proc_address(name: &CStr) -> *const c_void {
 pub enum RawWinEvent {
     Quit,
     Resize(i32, i32),
-    KeyDown { vk: usize, repeat: bool, alt: bool },
+    FocusChanged(bool),
+    CaptureLost,
+    KeyDown { vk: usize, repeat: bool, alt: bool, ctrl: bool, shift: bool },
     KeyUp { vk: usize },
     Char(char),
     MouseMove(i32, i32),
     MouseDown(i32, i32, PointerButton),
     MouseUp(i32, i32, PointerButton),
-    MouseWheel { dx: f32, dy: f32 },
+    MouseWheel { dx_raw: i32, dy_raw: i32 },
 }
 
 thread_local! {
     static PENDING_EVENTS: RefCell<Vec<RawWinEvent>> = RefCell::new(Vec::with_capacity(32));
+    static CURRENT_CURSOR: std::cell::Cell<usize> = const { std::cell::Cell::new(IDC_ARROW) };
 }
 
 fn push_raw(ev: RawWinEvent) {
     PENDING_EVENTS.with(|q| q.borrow_mut().push(ev));
+}
+
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let mut out = None;
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        if !handle.is_null() {
+            let ptr = GlobalLock(handle) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while len < 512 && *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                out = Some(String::from_utf16_lossy(slice));
+                GlobalUnlock(handle);
+            }
+        }
+        CloseClipboard();
+        out
+    }
 }
 
 fn loword_i16(lp: LPARAM) -> i32 {
@@ -318,10 +368,41 @@ unsafe extern "system" fn wnd_proc(
             }
             return 0;
         }
+        WM_SETFOCUS => {
+            push_raw(RawWinEvent::FocusChanged(true));
+        }
+        WM_KILLFOCUS => {
+            push_raw(RawWinEvent::FocusChanged(false));
+        }
+        WM_CAPTURECHANGED => {
+            push_raw(RawWinEvent::CaptureLost);
+        }
+        WM_SETCURSOR => {
+            if (lparam & 0xFFFF) == HTCLIENT {
+                let id = CURRENT_CURSOR.with(|c| c.get());
+                let cur = LoadCursorW(std::ptr::null_mut(), id as *const u16);
+                if !cur.is_null() {
+                    SetCursor(cur);
+                    return 1;
+                }
+            }
+        }
+        WM_SYSCHAR => {
+            // Suppress Windows system error beep on Alt+Enter.
+            return 0;
+        }
+        WM_SYSCOMMAND => {
+            // Suppress hidden system menu activation on Alt / F10 that pauses rendering.
+            if (wparam & 0xFFF0) == SC_KEYMENU {
+                return 0;
+            }
+        }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let repeat = (lparam & (1 << 30)) != 0;
             let alt = (lparam & (1 << 29)) != 0;
-            push_raw(RawWinEvent::KeyDown { vk: wparam, repeat, alt });
+            let ctrl = GetKeyState(VK_CONTROL) < 0;
+            let shift = GetKeyState(VK_SHIFT) < 0;
+            push_raw(RawWinEvent::KeyDown { vk: wparam, repeat, alt, ctrl, shift });
             if msg == WM_SYSKEYDOWN && wparam == VK_RETURN {
                 return 0;
             }
@@ -363,12 +444,12 @@ unsafe extern "system" fn wnd_proc(
             ));
         }
         WM_MOUSEWHEEL => {
-            let delta = ((wparam >> 16) as u16) as i16 as f32 / 120.0;
-            push_raw(RawWinEvent::MouseWheel { dx: 0.0, dy: delta });
+            let delta = ((wparam >> 16) as u16) as i16 as i32;
+            push_raw(RawWinEvent::MouseWheel { dx_raw: 0, dy_raw: delta });
         }
         WM_MOUSEHWHEEL => {
-            let delta = ((wparam >> 16) as u16) as i16 as f32 / 120.0;
-            push_raw(RawWinEvent::MouseWheel { dx: delta, dy: 0.0 });
+            let delta = ((wparam >> 16) as u16) as i16 as i32;
+            push_raw(RawWinEvent::MouseWheel { dx_raw: delta, dy_raw: 0 });
         }
         _ => {}
     }
@@ -392,6 +473,9 @@ pub struct Win32Window {
     pub width: i32,
     pub height: i32,
     fullscreen: bool,
+    focused: bool,
+    wheel_x_acc: i32,
+    wheel_y_acc: i32,
     saved_placement: WINDOWPLACEMENT,
 }
 
@@ -458,7 +542,7 @@ impl Win32Window {
                 0,
                 class_name.as_ptr(),
                 win_title.as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                WS_OVERLAPPEDWINDOW,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 rc.right - rc.left,
@@ -580,11 +664,37 @@ impl Win32Window {
                 width,
                 height,
                 fullscreen: false,
+                focused: true,
+                wheel_x_acc: 0,
+                wheel_y_acc: 0,
                 saved_placement: WINDOWPLACEMENT {
                     length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
                     ..Default::default()
                 },
             })
+        }
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    pub fn set_cursor_kind(&self, is_ibeam: bool, is_hand: bool) {
+        let want = if is_ibeam {
+            IDC_IBEAM
+        } else if is_hand {
+            IDC_HAND
+        } else {
+            IDC_ARROW
+        };
+        let prev = CURRENT_CURSOR.with(|c| c.replace(want));
+        if prev != want {
+            unsafe {
+                let cur = LoadCursorW(std::ptr::null_mut(), want as *const u16);
+                if !cur.is_null() {
+                    SetCursor(cur);
+                }
+            }
         }
     }
 
@@ -602,7 +712,7 @@ impl Win32Window {
                     SetWindowLongW(
                         self.hwnd,
                         GWL_STYLE,
-                        ((style & !WS_OVERLAPPEDWINDOW) | WS_POPUP) as i32,
+                        ((style & !(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE)) | WS_POPUP) as i32,
                     );
                     let r = mi.rcMonitor;
                     SetWindowPos(
@@ -641,113 +751,201 @@ impl Win32Window {
         }
     }
 
-    pub fn poll_actions(
-        &mut self,
-        text_input_mode: bool,
-        hold: &mut OkHoldTracker,
-        logical_w: f32,
-        logical_h: f32,
-    ) -> Vec<WindowAction> {
+    pub fn drain_raw_events(&mut self) -> Vec<RawWinEvent> {
         unsafe {
             let mut msg: MSG = std::mem::zeroed();
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_QUIT {
+                    push_raw(RawWinEvent::Quit);
+                    break;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        PENDING_EVENTS.with(|q| q.borrow_mut().drain(..).collect())
+    }
 
-        let raw: Vec<RawWinEvent> = PENDING_EVENTS.with(|q| q.borrow_mut().drain(..).collect());
+    pub fn translate_event(
+        &mut self,
+        ev: RawWinEvent,
+        text_input_mode: bool,
+        player_space_pauses: bool,
+        hold: &mut OkHoldTracker,
+        logical_w: f32,
+        logical_h: f32,
+    ) -> Vec<WindowAction> {
         let now_ms = unsafe { GetTickCount() };
-        let mut out = Vec::with_capacity(raw.len());
+        let mut out = Vec::new();
         let vp = ViewportRect::fit_aspect(self.width, self.height, logical_w, logical_h);
 
-        for ev in raw {
-            match ev {
-                RawWinEvent::Quit => out.push(WindowAction::Input(InputEvent::Quit)),
-                RawWinEvent::Resize(w, h) => {
-                    self.width = w.max(1);
-                    self.height = h.max(1);
-                    out.push(WindowAction::Input(InputEvent::Resize {
-                        width: self.width,
-                        height: self.height,
+        match ev {
+            RawWinEvent::Quit => out.push(WindowAction::Input(InputEvent::Quit)),
+            RawWinEvent::Resize(w, h) => {
+                self.width = w.max(1);
+                self.height = h.max(1);
+                out.push(WindowAction::Input(InputEvent::Resize {
+                    width: self.width,
+                    height: self.height,
+                }));
+            }
+            RawWinEvent::FocusChanged(focused) => {
+                self.focused = focused;
+                if !focused {
+                    hold.reset();
+                    out.push(WindowAction::Input(InputEvent::PointerUp {
+                        x: 0.0,
+                        y: 0.0,
+                        button: PointerButton::Primary,
                     }));
                 }
-                RawWinEvent::KeyDown { vk, repeat, alt } => {
-                    if vk == VK_F11 || (alt && vk == VK_RETURN) {
+            }
+            RawWinEvent::CaptureLost => {
+                out.push(WindowAction::Input(InputEvent::PointerUp {
+                    x: 0.0,
+                    y: 0.0,
+                    button: PointerButton::Primary,
+                }));
+            }
+            RawWinEvent::KeyDown { vk, repeat, alt, ctrl, shift } => {
+                if vk == VK_F11 || (alt && vk == VK_RETURN) {
+                    if !repeat {
+                        out.push(WindowAction::ToggleFullscreen);
+                    }
+                    return out;
+                }
+                if vk == VK_TAB {
+                    if !repeat {
+                        out.push(WindowAction::Input(InputEvent::TextTab { reverse: shift }));
+                    }
+                    return out;
+                }
+                if text_input_mode {
+                    hold.reset();
+                    if ctrl && vk == 0x56 {
+                        // Ctrl+V paste from Win32 Unicode clipboard
+                        if !repeat {
+                            if let Some(clip) = read_clipboard_text(self.hwnd) {
+                                for ch in clip.chars() {
+                                    if !ch.is_control() {
+                                        out.push(WindowAction::Input(InputEvent::TextChar(ch)));
+                                    }
+                                }
+                            }
+                        }
+                        return out;
+                    }
+                    match vk {
+                        VK_BACK | VK_DELETE => {
+                            out.push(WindowAction::Input(InputEvent::TextBackspace));
+                        }
+                        VK_RETURN => {
+                            if !repeat {
+                                out.push(WindowAction::Input(InputEvent::TextSubmit));
+                            }
+                        }
+                        VK_ESCAPE => {
+                            if !repeat {
+                                out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Back)));
+                            }
+                        }
+                        VK_LEFT => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Left))),
+                        VK_RIGHT => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Right))),
+                        VK_UP => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Up))),
+                        VK_DOWN => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Down))),
+                        _ => {}
+                    }
+                    return out;
+                }
+                if ctrl || alt {
+                    return out;
+                }
+                match vk {
+                    0x46 => {
                         if !repeat {
                             out.push(WindowAction::ToggleFullscreen);
                         }
-                        continue;
                     }
-                    if text_input_mode {
-                        match vk {
-                            VK_BACK => out.push(WindowAction::Input(InputEvent::TextBackspace)),
-                            VK_RETURN => out.push(WindowAction::Input(InputEvent::TextSubmit)),
-                            VK_ESCAPE => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Back))),
-                            VK_LEFT => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Left))),
-                            VK_RIGHT => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Right))),
-                            VK_UP => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Up))),
-                            VK_DOWN => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Down))),
-                            _ => {}
+                    0x4D => {
+                        if !repeat {
+                            out.push(WindowAction::ToggleMute);
                         }
-                        continue;
                     }
-                    match vk {
-                        0x46 => {
-                            // 'F' toggles fullscreen
-                            if !repeat {
-                                out.push(WindowAction::ToggleFullscreen);
-                            }
+                    VK_SPACE if player_space_pauses => {
+                        if !repeat {
+                            out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Play)));
                         }
-                        0x4D => {
-                            // 'M' toggles mute
-                            if !repeat {
-                                out.push(WindowAction::ToggleMute);
-                            }
-                        }
-                        VK_RETURN | VK_SPACE => {
-                            hold.on_ok_down(now_ms, repeat);
-                        }
-                        VK_UP | 0x57 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Up))),
-                        VK_DOWN | 0x53 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Down))),
-                        VK_LEFT | 0x41 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Left))),
-                        VK_RIGHT | 0x44 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Right))),
-                        VK_ESCAPE | VK_BACK | VK_BROWSER_BACK => {
+                    }
+                    VK_RETURN | VK_SPACE => {
+                        hold.on_ok_down(now_ms, repeat);
+                    }
+                    VK_UP | 0x57 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Up))),
+                    VK_DOWN | 0x53 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Down))),
+                    VK_LEFT | 0x41 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Left))),
+                    VK_RIGHT | 0x44 => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Right))),
+                    VK_ESCAPE | VK_BACK | VK_BROWSER_BACK => {
+                        if !repeat {
                             out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Back)));
                         }
-                        VK_MEDIA_PLAY_PAUSE => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Play))),
-                        VK_MEDIA_STOP => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Stop))),
-                        VK_MEDIA_PREV_TRACK => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Rewind))),
-                        VK_MEDIA_NEXT_TRACK => {
-                            out.push(WindowAction::Input(InputEvent::Key(RemoteKey::FastForward)));
+                    }
+                    VK_MEDIA_PLAY_PAUSE => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Play))),
+                    VK_MEDIA_STOP => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Stop))),
+                    VK_MEDIA_PREV_TRACK => out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Rewind))),
+                    VK_MEDIA_NEXT_TRACK => {
+                        out.push(WindowAction::Input(InputEvent::Key(RemoteKey::FastForward)));
+                    }
+                    _ => {}
+                }
+            }
+            RawWinEvent::KeyUp { vk } => {
+                if vk == VK_RETURN || vk == VK_SPACE {
+                    if !text_input_mode && !(vk == VK_SPACE && player_space_pauses) {
+                        if hold.on_ok_up() {
+                            out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Ok)));
                         }
-                        _ => {}
+                    } else {
+                        hold.reset();
                     }
                 }
-                RawWinEvent::KeyUp { vk } => {
-                    if !text_input_mode && (vk == VK_RETURN || vk == VK_SPACE) && hold.on_ok_up() {
-                        out.push(WindowAction::Input(InputEvent::Key(RemoteKey::Ok)));
-                    }
+            }
+            RawWinEvent::Char(ch) => {
+                if text_input_mode {
+                    out.push(WindowAction::Input(InputEvent::TextChar(ch)));
                 }
-                RawWinEvent::Char(ch) => {
-                    if text_input_mode {
-                        out.push(WindowAction::Input(InputEvent::TextChar(ch)));
-                    }
+            }
+            RawWinEvent::MouseMove(px, py) => {
+                let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
+                out.push(WindowAction::Input(InputEvent::PointerMove { x, y }));
+            }
+            RawWinEvent::MouseDown(px, py, button) => {
+                if !vp.contains_physical(px as f32, py as f32) {
+                    return out;
                 }
-                RawWinEvent::MouseMove(px, py) => {
-                    let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
-                    out.push(WindowAction::Input(InputEvent::PointerMove { x, y }));
+                let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
+                out.push(WindowAction::Input(InputEvent::PointerDown { x, y, button }));
+            }
+            RawWinEvent::MouseUp(px, py, button) => {
+                let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
+                out.push(WindowAction::Input(InputEvent::PointerUp { x, y, button }));
+            }
+            RawWinEvent::MouseWheel { dx_raw, dy_raw } => {
+                self.wheel_x_acc += dx_raw;
+                self.wheel_y_acc += dy_raw;
+                while self.wheel_y_acc >= 120 {
+                    self.wheel_y_acc -= 120;
+                    out.push(WindowAction::Input(InputEvent::Scroll { dx: 0.0, dy: 1.0 }));
                 }
-                RawWinEvent::MouseDown(px, py, button) => {
-                    let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
-                    out.push(WindowAction::Input(InputEvent::PointerDown { x, y, button }));
+                while self.wheel_y_acc <= -120 {
+                    self.wheel_y_acc += 120;
+                    out.push(WindowAction::Input(InputEvent::Scroll { dx: 0.0, dy: -1.0 }));
                 }
-                RawWinEvent::MouseUp(px, py, button) => {
-                    let (x, y) = vp.map_physical_to_logical(px as f32, py as f32, logical_w, logical_h);
-                    out.push(WindowAction::Input(InputEvent::PointerUp { x, y, button }));
+                while self.wheel_x_acc >= 120 {
+                    self.wheel_x_acc -= 120;
+                    out.push(WindowAction::Input(InputEvent::Scroll { dx: 1.0, dy: 0.0 }));
                 }
-                RawWinEvent::MouseWheel { dx, dy } => {
-                    out.push(WindowAction::Input(InputEvent::Scroll { dx, dy }));
+                while self.wheel_x_acc <= -120 {
+                    self.wheel_x_acc += 120;
+                    out.push(WindowAction::Input(InputEvent::Scroll { dx: -1.0, dy: 0.0 }));
                 }
             }
         }

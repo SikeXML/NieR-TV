@@ -288,6 +288,11 @@ pub struct App {
 
     // Shared Mouse & Touch hit-test regions recorded each frame
     pub hits: RefCell<Vec<HitZone>>,
+    pub hover_hit: Option<HitAction>,
+    pub pointer_y: f32,
+    /// Explicit active text-input lock (Login Email/Password, Search bar, New Profile modal).
+    /// Hovering never mutates this; only clicking, Tab, or keyboard navigation into a text box sets it.
+    pub text_input_focused: bool,
 
     // Async bus
     pub tx: mpsc::Sender<AsyncMsg>,
@@ -312,6 +317,7 @@ impl App {
             Screen::Home
         };
 
+        let initial_text_focus = screen == Screen::Login && env.caps.direct_text_input;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             env,
@@ -432,6 +438,9 @@ impl App {
             set_idx: 0,
             share_logs_status: String::new(),
             hits: RefCell::new(Vec::with_capacity(96)),
+            hover_hit: None,
+            pointer_y: 540.0,
+            text_input_focused: initial_text_focus,
             tx,
             rx,
         };
@@ -963,6 +972,11 @@ impl App {
             return;
         }
         let mut cmd = Command::new(&helper);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         cmd.arg("--hash")
             .arg(info_hash)
             .arg("--cache")
@@ -1802,12 +1816,33 @@ impl App {
         self.nav_focused = true;
     }
 
+    /// True when keyboard typing (`WM_CHAR`, `Backspace`, `Enter`, `Ctrl+V`) should route directly
+    /// into the active text box instead of acting as navigation shortcuts.
+    pub fn wants_direct_text_input(&self) -> bool {
+        if !self.env.caps.direct_text_input {
+            return false;
+        }
+        match self.screen {
+            Screen::Login => {
+                self.login_editing || (self.text_input_focused && self.login_zone <= 1)
+            }
+            Screen::Search => {
+                self.text_input_focused && !self.nav_focused && self.search_zone != 3
+            }
+            Screen::Profiles => self.adding_profile && self.text_input_focused,
+            _ => false,
+        }
+    }
+
     pub fn switch_nav_tab(&mut self, idx: usize) {
         self.on_navigation_activity();
         self.nav_idx = idx;
         self.nav_focused = false;
         self.disc_open_menu = None;
         self.lib_sort_open = false;
+        self.lib_action_menu = false;
+        self.home_cw_menu = false;
+        self.hover_hit = None;
         self.return_stack.clear();
         self.screen = match idx {
             0 => Screen::Settings,
@@ -1816,6 +1851,8 @@ impl App {
             3 => Screen::Home,
             _ => Screen::Library,
         };
+        self.text_input_focused =
+            self.screen == Screen::Search && self.env.caps.direct_text_input;
     }
 
     pub fn format_drop_day_short(&self, id: &str) -> String {

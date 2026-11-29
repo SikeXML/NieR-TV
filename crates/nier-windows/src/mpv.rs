@@ -31,6 +31,7 @@ const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 const MPV_RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 
 type MpvHandle = c_void;
 type MpvRenderContext = c_void;
@@ -459,7 +460,9 @@ impl VideoBackend for MpvVideo {
         }
 
         if let Some(v) = volume_pct {
-            self.set_volume(v);
+            // Temporary override (e.g., 70% hover trailer) — do NOT overwrite saved `last_volume`.
+            let vol = if self.muted { 0 } else { v.min(100) };
+            self.set_prop_str(c"volume", &vol.to_string());
         } else {
             let vol = if self.muted { 0 } else { self.last_volume };
             self.set_prop_str(c"volume", &vol.to_string());
@@ -473,17 +476,23 @@ impl VideoBackend for MpvVideo {
         self.set_prop_str(c"pause", "no");
         self.set_prop_str(c"sid", "no");
 
-        if let Ok(c_url) = CString::new(url) {
-            let args = [
-                c"loadfile".as_ptr(),
-                c_url.as_ptr(),
-                c"replace".as_ptr(),
-                std::ptr::null(),
-            ];
-            let r = unsafe { cmd_fn(self.ctx, args.as_ptr()) };
-            if r < 0 {
+        match CString::new(url) {
+            Ok(c_url) => {
+                let args = [
+                    c"loadfile".as_ptr(),
+                    c_url.as_ptr(),
+                    c"replace".as_ptr(),
+                    std::ptr::null(),
+                ];
+                let r = unsafe { cmd_fn(self.ctx, args.as_ptr()) };
+                if r < 0 {
+                    self.snap.state = VideoState::Error;
+                    self.snap.error_msg = format!("mpv loadfile failed ({r})");
+                }
+            }
+            Err(_) => {
                 self.snap.state = VideoState::Error;
-                self.snap.error_msg = format!("mpv loadfile failed ({r})");
+                self.snap.error_msg = "invalid stream URL".into();
             }
         }
     }
@@ -509,7 +518,9 @@ impl VideoBackend for MpvVideo {
     }
 
     fn set_paused(&mut self, paused: bool) {
-        if self.ctx.is_null() || self.snap.state == VideoState::Idle {
+        if self.ctx.is_null()
+            || matches!(self.snap.state, VideoState::Idle | VideoState::Loading)
+        {
             return;
         }
         let Some(ref fns) = self.fns else { return };
@@ -570,6 +581,10 @@ impl VideoBackend for MpvVideo {
             let ev = unsafe { &*ev_ptr };
             if ev.event_id == MPV_EVENT_NONE {
                 break;
+            }
+            if self.snap.state == VideoState::Idle {
+                // Drain stale events from a previously unloaded stream without mutating Idle state.
+                continue;
             }
             match ev.event_id {
                 MPV_EVENT_START_FILE => {
@@ -674,7 +689,9 @@ impl VideoBackend for MpvVideo {
 
     fn set_volume(&mut self, volume_pct: u8) {
         let clamped = volume_pct.min(100);
-        if clamped > 0 {
+        if clamped == 0 {
+            self.muted = true;
+        } else {
             self.last_volume = clamped;
             self.muted = false;
         }
@@ -705,6 +722,7 @@ impl VideoBackend for MpvVideo {
             internal_format: 0,
         };
         let mut flip_y: c_int = 1;
+        let mut block_target_time: c_int = 0;
         let params = [
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -713,6 +731,10 @@ impl VideoBackend for MpvVideo {
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_FLIP_Y,
                 data: (&mut flip_y as *mut c_int).cast(),
+            },
+            MpvRenderParam {
+                type_: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                data: (&mut block_target_time as *mut c_int).cast(),
             },
             MpvRenderParam {
                 type_: MPV_RENDER_PARAM_INVALID,

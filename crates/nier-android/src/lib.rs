@@ -243,13 +243,7 @@ pub unsafe extern "system" fn Java_tv_niertv_app_NativeBridge_nativeOnDrawFrame(
         };
 
         // Sync soft keyboard visibility on phones/tablets.
-        let want_kb = rt.app.env.caps.touch_enabled
-            && match rt.app.screen {
-                Screen::Search => true,
-                Screen::Login => rt.app.login_zone <= 1,
-                Screen::Profiles => rt.app.adding_profile,
-                _ => false,
-            };
+        let want_kb = rt.app.env.caps.touch_enabled && rt.app.wants_direct_text_input();
         if want_kb != rt.last_kb_shown {
             rt.last_kb_shown = want_kb;
             out.push(json!({ "cmd": "keyboard", "show": want_kb }));

@@ -105,14 +105,39 @@ fn draw_add_profile_modal(app: &App, r: &mut Renderer, t: &mut TextEngine) {
     let y = 210.0;
     let w = 800.0;
     let h = 640.0;
+    app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+    app.record_hit(x, y, w, h, HitAction::PopupBody);
     r.fill_rect(x, y, w, h, palette::PANEL);
     r.stroke_rect(x, y, w, h, 1.5, palette::LINE_HI);
     t.draw_text(r, "New Profile", x + 36.0, y + 30.0, 28.0, 400.0, true, palette::INK);
 
+    app.record_hit(x + 36.0, y + 86.0, w - 72.0, 52.0, HitAction::ProfileInput);
     r.fill_rect(x + 36.0, y + 86.0, w - 72.0, 52.0, palette::CARD);
-    r.stroke_rect(x + 36.0, y + 86.0, w - 72.0, 52.0, 1.5, palette::INK);
-    let shown = format!("{}|", app.profile_name_buf);
-    t.draw_text(r, &shown, x + 52.0, y + 98.0, 26.0, w - 104.0, false, palette::INK);
+    r.stroke_rect(
+        x + 36.0,
+        y + 86.0,
+        w - 72.0,
+        52.0,
+        if app.text_input_focused { 2.0 } else { 1.5 },
+        if app.text_input_focused || !app.env.caps.direct_text_input {
+            palette::INK
+        } else {
+            palette::LINE_HI
+        },
+    );
+    let shown = if app.text_input_focused || !app.env.caps.direct_text_input {
+        format!("{}|", app.profile_name_buf)
+    } else if app.profile_name_buf.is_empty() {
+        "Profile Name".to_string()
+    } else {
+        app.profile_name_buf.clone()
+    };
+    let col = if app.profile_name_buf.is_empty() && !app.text_input_focused && app.env.caps.direct_text_input {
+        palette::MUTED
+    } else {
+        palette::INK
+    };
+    t.draw_text(r, &shown, x + 52.0, y + 98.0, 26.0, w - 104.0, false, col);
 
     draw_compact_kb(app, r, t, x + 36.0, y + 168.0, app.profile_kb_idx);
 }
@@ -154,6 +179,7 @@ pub fn handle_profiles_key(app: &mut App, key: RemoteKey) {
                 app.adding_profile = true;
                 app.profile_name_buf.clear();
                 app.profile_kb_idx = 0;
+                app.text_input_focused = app.env.caps.direct_text_input;
             } else if let Some(p) = app.profiles.profiles.get(app.prof_idx) {
                 let id = p.id.clone();
                 app.select_profile(&id);
@@ -162,7 +188,7 @@ pub fn handle_profiles_key(app: &mut App, key: RemoteKey) {
         RemoteKey::Back => {
             if let Some(prev) = app.return_stack.pop() {
                 app.screen = prev;
-            } else {
+            } else if !app.env.caps.pointer_enabled {
                 app.running = false;
             }
         }
@@ -182,6 +208,8 @@ pub fn draw_login(app: &App, r: &mut Renderer, t: &mut TextEngine) {
         let y = 210.0;
         let w = 800.0;
         let h = 640.0;
+        app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+        app.record_hit(x, y, w, h, HitAction::PopupBody);
         r.fill_rect(x, y, w, h, palette::PANEL);
         r.stroke_rect(x, y, w, h, 1.5, palette::LINE_HI);
         t.draw_text(r, title, x + 36.0, y + 30.0, 28.0, 400.0, true, palette::INK);
@@ -220,48 +248,102 @@ pub fn draw_login(app: &App, r: &mut Renderer, t: &mut TextEngine) {
 
     // Email box
     let email_foc = app.login_zone == 0;
+    let email_typing = email_foc && app.wants_direct_text_input();
+    let email_hover = app.hover_hit == Some(HitAction::LoginZone(0));
     app.record_hit(rx, by + 84.0, rw, 58.0, HitAction::LoginZone(0));
-    r.fill_rect(rx, by + 84.0, rw, 58.0, if email_foc { palette::CARD } else { palette::PANEL });
+    r.fill_rect(
+        rx,
+        by + 84.0,
+        rw,
+        58.0,
+        if email_typing {
+            palette::SURFACE_HI
+        } else if email_foc {
+            palette::CARD
+        } else {
+            palette::PANEL
+        },
+    );
     r.stroke_rect(
         rx,
         by + 84.0,
         rw,
         58.0,
-        if email_foc { 2.0 } else { 1.0 },
-        if email_foc { palette::INK } else { palette::LINE },
+        if email_typing || email_foc { 2.0 } else { 1.0 },
+        if email_typing || email_foc {
+            palette::INK
+        } else if email_hover {
+            palette::LINE_HI
+        } else {
+            palette::LINE
+        },
     );
-    let email_disp = if app.login_email.is_empty() {
-        "Email"
+    let email_disp = if email_typing {
+        format!("{}|", app.login_email)
+    } else if app.login_email.is_empty() {
+        "Email".to_string()
     } else {
-        app.login_email.as_str()
+        app.login_email.clone()
+    };
+    let email_col = if app.login_email.is_empty() && !email_typing {
+        palette::MUTED
+    } else {
+        palette::INK
     };
     t.draw_text(
         r,
-        email_disp,
+        &email_disp,
         rx + 18.0,
         by + 100.0,
         24.0,
         rw - 36.0,
         false,
-        if app.login_email.is_empty() { palette::MUTED } else { palette::INK },
+        email_col,
     );
 
     // Password box
     let pass_foc = app.login_zone == 1;
+    let pass_typing = pass_foc && app.wants_direct_text_input();
+    let pass_hover = app.hover_hit == Some(HitAction::LoginZone(1));
     app.record_hit(rx, by + 160.0, rw, 58.0, HitAction::LoginZone(1));
-    r.fill_rect(rx, by + 160.0, rw, 58.0, if pass_foc { palette::CARD } else { palette::PANEL });
+    r.fill_rect(
+        rx,
+        by + 160.0,
+        rw,
+        58.0,
+        if pass_typing {
+            palette::SURFACE_HI
+        } else if pass_foc {
+            palette::CARD
+        } else {
+            palette::PANEL
+        },
+    );
     r.stroke_rect(
         rx,
         by + 160.0,
         rw,
         58.0,
-        if pass_foc { 2.0 } else { 1.0 },
-        if pass_foc { palette::INK } else { palette::LINE },
+        if pass_typing || pass_foc { 2.0 } else { 1.0 },
+        if pass_typing || pass_foc {
+            palette::INK
+        } else if pass_hover {
+            palette::LINE_HI
+        } else {
+            palette::LINE
+        },
     );
-    let pass_disp = if app.login_pass.is_empty() {
+    let pass_disp = if pass_typing {
+        format!("{}|", "•".repeat(app.login_pass.chars().count()))
+    } else if app.login_pass.is_empty() {
         "Password".to_string()
     } else {
         "•".repeat(app.login_pass.chars().count())
+    };
+    let pass_col = if app.login_pass.is_empty() && !pass_typing {
+        palette::MUTED
+    } else {
+        palette::INK
     };
     t.draw_text(
         r,
@@ -271,7 +353,7 @@ pub fn draw_login(app: &App, r: &mut Renderer, t: &mut TextEngine) {
         24.0,
         rw - 36.0,
         false,
-        if app.login_pass.is_empty() { palette::MUTED } else { palette::INK },
+        pass_col,
     );
 
     // Sign In button (only inverted white when login_zone == 2)
@@ -297,20 +379,33 @@ pub fn handle_login_key(app: &mut App, key: RemoteKey) {
     }
 
     match key {
-        RemoteKey::Up => app.login_zone = app.login_zone.saturating_sub(1),
-        RemoteKey::Down => app.login_zone = (app.login_zone + 1).min(2),
+        RemoteKey::Up => {
+            app.login_zone = app.login_zone.saturating_sub(1);
+            app.text_input_focused = app.env.caps.direct_text_input && app.login_zone <= 1;
+        }
+        RemoteKey::Down => {
+            app.login_zone = (app.login_zone + 1).min(2);
+            app.text_input_focused = app.env.caps.direct_text_input && app.login_zone <= 1;
+        }
         RemoteKey::Ok => {
             if app.login_zone <= 1 {
-                app.login_editing = true;
-                app.login_kb_idx = 0;
+                if app.env.caps.direct_text_input {
+                    app.text_input_focused = true;
+                } else {
+                    app.login_editing = true;
+                    app.login_kb_idx = 0;
+                }
             } else {
+                app.text_input_focused = false;
                 app.submit_email_login();
             }
         }
         RemoteKey::Back => {
-            if app.session.is_some() {
+            if app.text_input_focused {
+                app.text_input_focused = false;
+            } else if app.session.is_some() {
                 app.screen = Screen::Home;
-            } else {
+            } else if !app.env.caps.pointer_enabled {
                 app.running = false;
             }
         }

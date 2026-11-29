@@ -238,6 +238,8 @@ fn draw_player_menu(app: &App, snap: &VideoSnapshot, r: &mut Renderer, t: &mut T
     let py = 240.0;
     let pw = 624.0;
     let ph = 640.0;
+    app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+    app.record_hit(px, py, pw, ph, HitAction::PopupBody);
     r.fill_rect(px, py, pw, ph, palette::PANEL);
     r.stroke_rect(px, py, pw, ph, 1.5, palette::LINE_HI);
 
@@ -382,6 +384,11 @@ fn draw_player_menu(app: &App, snap: &VideoSnapshot, r: &mut Renderer, t: &mut T
         let Some((l, rv)) = rows.get(idx) else { break };
         let ry = py + 80.0 + vi as f32 * 64.0;
         app.record_hit(px + 24.0, ry, pw - 48.0, 56.0, HitAction::PlayerMenuItem(idx));
+        // On Manual Sync row (Level 1 Subtitles idx 2), expose clickable -0.2s / +0.2s steppers
+        if app.player_menu == PlayerMenu::Subtitles && app.player_sub_lang_group.is_none() && idx == 2 {
+            app.record_hit(px + pw - 210.0, ry, 84.0, 56.0, HitAction::PlayerSubSyncStep(-1));
+            app.record_hit(px + pw - 110.0, ry, 86.0, 56.0, HitAction::PlayerSubSyncStep(1));
+        }
         ui::draw_list_row(
             r,
             t,

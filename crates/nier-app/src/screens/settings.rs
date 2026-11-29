@@ -166,7 +166,16 @@ pub fn handle_settings_key(app: &mut App, key: RemoteKey, tex: &mut TextureCache
             }
         }
         RemoteKey::Ok => match app.set_idx {
-            0..=7 => adjust_setting(app, 1),
+            0..=6 => adjust_setting(app, 1),
+            7 => {
+                // Wrap Subtitle Size cleanly on OK/Click so mouse & touch users never stick at 150%
+                if app.settings.subtitle_size_pct >= 150 {
+                    app.settings.subtitle_size_pct = 80;
+                } else {
+                    app.settings.step_sub_size(10);
+                }
+                app.settings.save(&app.data_dir);
+            }
             8 => {
                 app.return_stack.push(Screen::Settings);
                 app.screen = Screen::Profiles;

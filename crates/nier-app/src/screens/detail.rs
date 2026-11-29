@@ -508,7 +508,8 @@ pub fn draw_streams(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut T
         return;
     }
 
-    let scroll = app.streams_row_idx.saturating_sub(5);
+    let focus_idx = app.streams_row_idx.min(list.len().saturating_sub(1));
+    let scroll = focus_idx.saturating_sub(5);
     let row_h = 84.0;
     let row_gap = 10.0;
     for vi in 0..9 {
@@ -516,7 +517,7 @@ pub fn draw_streams(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut T
         let Some(st) = list.get(idx) else { break };
         let ry = 156.0 + vi as f32 * (row_h + row_gap);
         app.record_hit(dx + 40.0, ry, dw - 80.0, row_h, HitAction::StreamsRow(idx));
-        let foc = app.streams_zone == 1 && idx == app.streams_row_idx;
+        let foc = app.streams_zone == 1 && idx == focus_idx;
 
         if foc {
             r.fill_rect(dx + 40.0, ry, dw - 80.0, row_h, palette::SURFACE_HI);

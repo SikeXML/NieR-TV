@@ -312,6 +312,10 @@ pub fn draw_dropdown_menu(
     let total_h = pad * 2.0 + max_vis as f32 * row_h;
     let clamped_x = x.min(1864.0 - w).max(56.0);
 
+    // Full-screen modal backdrop absorbs clicks outside dropdown; PopupBody absorbs inner padding clicks.
+    app.record_hit(0.0, 0.0, 1920.0, 1080.0, HitAction::PopupBackdrop);
+    app.record_hit(clamped_x, y, w, total_h, HitAction::PopupBody);
+
     // Subtle dark backdrop shadow for clean depth over poster cards
     r.fill_rect(clamped_x + 4.0, y + 6.0, w, total_h, Color::rgba(0x000000, 0.55));
     r.fill_rect(clamped_x, y, w, total_h, palette::PANEL);
