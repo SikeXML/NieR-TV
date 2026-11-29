@@ -45,14 +45,21 @@ if [ ! -x "$GRADLE_HOME/bin/gradle" ]; then
   rm -f "$TMP_G"
 fi
 
-# Ensure a valid Android debug signing keystore exists when NIERTV_KEYSTORE is unset
-if [ -z "${NIERTV_KEYSTORE:-}" ] && [ ! -f "$HOME/.android/debug.keystore" ]; then
-  mkdir -p "$HOME/.android"
-  keytool -genkeypair -v \
-    -keystore "$HOME/.android/debug.keystore" \
-    -storepass android -alias androiddebugkey -keypass android \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=NierTV,O=NierTV,C=US" >/dev/null 2>&1
+# Ensure a valid signing keystore exists and export it explicitly so AGP never depends on XDG_CONFIG_HOME
+if [ -z "${NIERTV_KEYSTORE:-}" ]; then
+  KS_PATH="$HOME/.android/debug.keystore"
+  if [ ! -f "$KS_PATH" ]; then
+    mkdir -p "$HOME/.android"
+    keytool -genkeypair -v \
+      -keystore "$KS_PATH" \
+      -storepass android -alias androiddebugkey -keypass android \
+      -keyalg RSA -keysize 2048 -validity 10000 \
+      -dname "CN=NierTV,O=NierTV,C=US" >/dev/null 2>&1
+  fi
+  export NIERTV_KEYSTORE="$KS_PATH"
+  export NIERTV_KEYSTORE_PASS="android"
+  export NIERTV_KEY_ALIAS="androiddebugkey"
+  export NIERTV_KEY_PASS="android"
 fi
 
 # Build inside a Linux ext4 staging copy of android/ if project sits on /mnt/c to maximize Gradle speed
