@@ -209,10 +209,12 @@ fn merge_segments(sources: &[Vec<SkipSegment>]) -> Vec<SkipSegment> {
             match slot {
                 None => *slot = Some(seg.clone()),
                 // Prefer an explicit end timestamp if an earlier source only had `end_s: None`.
-                Some(existing) if existing.end_s.is_none() && seg.end_s.is_some() => {
-                    if (existing.start_s - seg.start_s).abs() <= 20.0 {
-                        *slot = Some(seg.clone());
-                    }
+                Some(existing)
+                    if existing.end_s.is_none()
+                        && seg.end_s.is_some()
+                        && (existing.start_s - seg.start_s).abs() <= 20.0 =>
+                {
+                    *slot = Some(seg.clone());
                 }
                 _ => {}
             }

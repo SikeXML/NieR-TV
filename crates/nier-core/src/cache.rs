@@ -139,12 +139,13 @@ impl DiskCache {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                if max_age > 0 && now.saturating_sub(mtime) > max_age {
-                    if fs::remove_file(&path).is_ok() {
-                        stats.removed_files += 1;
-                        stats.freed_bytes += size;
-                        continue;
-                    }
+                if max_age > 0
+                    && now.saturating_sub(mtime) > max_age
+                    && fs::remove_file(&path).is_ok()
+                {
+                    stats.removed_files += 1;
+                    stats.freed_bytes += size;
+                    continue;
                 }
                 total += size;
                 kept.push((path, mtime, size));

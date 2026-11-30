@@ -97,8 +97,9 @@ pub fn analyze_ongoing(meta: &MetaDetail, now_secs: i64) -> OngoingInfo {
 }
 
 /// Builds the Continue Watching row:
-/// 1) Front: active in-progress shows/movies + ongoing shows with a NEW dropped episode.
-/// 2) End: ongoing shows where user caught up on the latest aired episode (with weekday badge).
+/// 1. Front: active in-progress shows/movies + ongoing shows with a NEW dropped episode.
+/// 2. End: ongoing shows where user caught up on the latest aired episode (with weekday badge).
+///
 /// Finished shows that are completed or manually dismissed are omitted.
 pub fn build_continue_watching(
     library: &[LibraryItem],

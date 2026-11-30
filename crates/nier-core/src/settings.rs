@@ -200,8 +200,10 @@ mod tests {
     #[test]
     fn settings_roundtrip_and_clamp() {
         let dir = std::env::temp_dir().join(format!("nier_set_{}", std::process::id()));
-        let mut s = Settings::default();
-        s.subtitle_size_pct = 240;
+        let mut s = Settings {
+            subtitle_size_pct: 240,
+            ..Settings::default()
+        };
         s.clamp();
         assert_eq!(s.subtitle_size_pct, 150);
         s.step_sub_size(-100);

@@ -111,6 +111,7 @@ class MainActivity : Activity() {
         )
 
         setContentView(rootLayout)
+        fitUiAboveKeyboard()
         hideSystemBars()
         initExoPlayer()
         mainHandler.post(stateSyncTask)
@@ -391,6 +392,20 @@ class MainActivity : Activity() {
             }
         }
         videoSurface.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+    }
+
+    /** Shrinks the UI surface to the area above the soft keyboard so the focused text box stays visible. */
+    private fun fitUiAboveKeyboard() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        rootLayout.setOnApplyWindowInsetsListener { _, insets ->
+            val imeBottom = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+            val lp = glView.layoutParams as FrameLayout.LayoutParams
+            if (lp.bottomMargin != imeBottom) {
+                lp.bottomMargin = imeBottom
+                glView.layoutParams = lp
+            }
+            insets
+        }
     }
 
     @Suppress("DEPRECATION")

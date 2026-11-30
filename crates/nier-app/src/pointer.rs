@@ -250,14 +250,15 @@ pub fn handle_touch_drag(
     tex: &mut TextureCache,
 ) {
     app.pointer_y = y;
-    if app.screen == Screen::Player && app.player_menu == PlayerMenu::None {
-        if app.player_scrubbing || matches!(hit_test(app, x, y), Some(HitAction::PlayerTimeline)) {
-            app.player_scrubbing = !finished;
-            app.player_controls_focused = false;
-            app.player_osd_until = Instant::now() + Duration::from_secs(5);
-            scrub_player_to_x(app, x, finished);
-            return;
-        }
+    if app.screen == Screen::Player
+        && app.player_menu == PlayerMenu::None
+        && (app.player_scrubbing || matches!(hit_test(app, x, y), Some(HitAction::PlayerTimeline)))
+    {
+        app.player_scrubbing = !finished;
+        app.player_controls_focused = false;
+        app.player_osd_until = Instant::now() + Duration::from_secs(5);
+        scrub_player_to_x(app, x, finished);
+        return;
     }
     if finished {
         app.player_scrubbing = false;

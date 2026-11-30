@@ -429,7 +429,7 @@ pub fn merge_library_lists(local: Vec<LibraryItem>, remote: Vec<LibraryItem>) ->
         }
     }
     let mut out: Vec<LibraryItem> = map.into_values().collect();
-    out.sort_by(|a, b| parse_iso_ms(&b.mtime).cmp(&parse_iso_ms(&a.mtime)));
+    out.sort_by_key(|item| std::cmp::Reverse(parse_iso_ms(&item.mtime)));
     out
 }
 
@@ -496,7 +496,7 @@ pub fn sync_library_two_way(
     }
 
     // Pull newest missing/updated items (up to 500, in chunks of 100).
-    want_ids.sort_by(|a, b| b.1.cmp(&a.1));
+    want_ids.sort_by_key(|w| std::cmp::Reverse(w.1));
     want_ids.truncate(500);
 
     let mut pulled = Vec::new();

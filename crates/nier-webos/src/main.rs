@@ -170,7 +170,7 @@ fn main() {
             sdl::SDL_GL_SwapWindow(win);
 
             frames += 1;
-            if frames % 300 == 0 {
+            if frames.is_multiple_of(300) {
                 let avg_ms = (cpu_sum_us as f64 / 300.0) / 1000.0;
                 log::write_line(
                     "frame",

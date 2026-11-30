@@ -27,7 +27,7 @@ fn unique_seasons(app: &App) -> Vec<i32> {
     seasons
 }
 
-fn season_episodes<'a>(app: &'a App, season: i32) -> Vec<&'a Episode> {
+fn season_episodes(app: &App, season: i32) -> Vec<&Episode> {
     app.detail_meta
         .as_ref()
         .map(|m| m.episodes.iter().filter(|e| e.season == season).collect())
@@ -228,8 +228,8 @@ pub fn draw_detail(app: &App, r: &mut Renderer, t: &mut TextEngine, tex: &mut Te
     }
 
     // Lookahead prefetch next 4 episodes ahead so horizontal episode scrolling is instant
-    for ei in (scroll + 4)..(scroll + 8).min(eps.len()) {
-        tex.prefetch_fallback(&eps[ei].thumbnail, ep_fallback, TexTier::Card);
+    for ep in eps.iter().skip(scroll + 4).take(4) {
+        tex.prefetch_fallback(&ep.thumbnail, ep_fallback, TexTier::Card);
     }
 }
 

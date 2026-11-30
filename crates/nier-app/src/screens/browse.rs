@@ -1484,7 +1484,7 @@ pub fn handle_search_key(app: &mut App, key: RemoteKey) {
                 }
             }
             RemoteKey::Left => {
-                if app.search_grid_idx % 4 == 0 {
+                if app.search_grid_idx.is_multiple_of(4) {
                     app.search_zone = 1;
                     app.text_input_focused = app.env.caps.direct_text_input;
                 } else {

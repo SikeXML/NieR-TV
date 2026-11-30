@@ -12,19 +12,12 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[derive(Default)]
 pub struct AndroidVideoBridge {
     pub snap: VideoSnapshot,
     pub cmds: Vec<Value>,
 }
 
-impl Default for AndroidVideoBridge {
-    fn default() -> Self {
-        Self {
-            snap: VideoSnapshot::default(),
-            cmds: Vec::new(),
-        }
-    }
-}
 
 struct P2pStartResult {
     gen: u64,

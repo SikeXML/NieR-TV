@@ -367,7 +367,10 @@ impl App {
             Screen::Home
         };
 
-        let initial_text_focus = screen == Screen::Login && env.caps.direct_text_input;
+        // Touch devices open the soft keyboard on focus, which would cover the QR code at
+        // launch; there the email box only takes focus once the user taps it.
+        let initial_text_focus =
+            screen == Screen::Login && env.caps.direct_text_input && !env.caps.touch_enabled;
         let (tx, rx) = mpsc::channel();
         let mut app = Self {
             env,
@@ -2238,7 +2241,7 @@ impl App {
         match self.lib_sort {
             LibSort::Recent => out.sort_by(|a, b| b.ctime.cmp(&a.ctime)),
             LibSort::Watched => out.sort_by(|a, b| b.state.last_watched.cmp(&a.state.last_watched)),
-            LibSort::AZ => out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            LibSort::AZ => out.sort_by_key(|a| a.name.to_lowercase()),
             LibSort::Year => out.sort_by(|a, b| b.mtime.cmp(&a.mtime)),
         }
         out

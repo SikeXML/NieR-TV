@@ -233,6 +233,7 @@ pub fn select_video_file(files: &[(String, u64)], want_idx: Option<u32>) -> Opti
 
 /// Parses an RFC 9110 single byte-range header (`Range: bytes=START-END`, `bytes=START-`, `bytes=-SUFFIX`).
 /// Returns `Ok(Some((start, end_inclusive)))`, `Ok(None)` if no Range header was present, or `Err(())` for 416.
+#[allow(clippy::result_unit_err)]
 pub fn parse_byte_range(header: Option<&str>, total_len: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(raw) = header else {
         return Ok(None);

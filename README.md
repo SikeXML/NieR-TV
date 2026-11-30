@@ -66,41 +66,51 @@ All playback, subtitle, profile, addon, and cache controls on one calm screen �
 
 ## Installing
 
-### LG webOS (Dev Mode / webOS Dev Manager / Homebrew Channel)
+### LG webOS
 
-#### 1. Pick the right `.ipk` for your TV
-Check **TV Settings → General → System → TV Information → webOS TV Version**:
-- **webOS 24, 25, or 26** (2024+ models, or older OLEDs upgraded to webOS 24+) → download **`tv.niertv.app_<ver>_modern_arm.ipk`**
-- **webOS 3.x – 23** (2016–2023 models) → download **`tv.niertv.app_<ver>_universal_arm.ipk`** *(if unsure, Universal works on older TVs too)*
+**Which version?** Check **Settings → General → System → TV Information → webOS TV Version**.
 
-#### 2. Install it (choose any method)
+| Your TV | Variant |
+|---|---|
+| webOS 24 / 25 / 26 (2024+ models, or older TVs upgraded to webOS 24+) | **Modern** |
+| webOS 3.x – 23 (2016–2023 models) | **Universal** |
 
-**Option A — webOS Dev Manager (Easiest, GUI, No Root):**
-1. Install the official **Developer Mode** app from the LG Content Store on your TV and turn on Dev Mode + Key Server.
-2. Open [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop) on Windows/macOS/Linux, connect to your TV, click **Install**, and select either the `modern_arm.ipk` or `universal_arm.ipk` file.
+#### Option A — Homebrew Channel (easiest, auto-updates)
+Requires [Homebrew Channel](https://www.webosbrew.org/) (rooted TV, or Dev Mode with Homebrew Channel installed).
 
-**Option B — Official webOS CLI (`ares-install`):**
+1. Open **Homebrew Channel → Settings → Add repository**.
+2. Paste the URL for your variant:
+   - Modern: `https://github.com/SikeXML/NieR-TV/releases/latest/download/webosbrew-modern.json`
+   - Universal: `https://github.com/SikeXML/NieR-TV/releases/latest/download/webosbrew-universal.json`
+3. Go back to the app list, open **Nier TV**, and press **Install**. New releases show up as updates automatically.
+
+Rooted TV over SSH? This opens Homebrew Channel with the repository already filled in (swap `modern` for `universal` if needed):
 ```bash
-# LG webOS 24–26 (Modern)
-ares-install -d <TV_NAME> tv.niertv.app_*_modern_arm.ipk
-
-# LG webOS 3.x–23 (Universal)
-ares-install -d <TV_NAME> tv.niertv.app_*_universal_arm.ipk
+luna-send -n 1 luna://com.webos.applicationManager/launch '{"id":"org.webosbrew.hbchannel","params":{"launchMode":"addRepository","url":"https://github.com/SikeXML/NieR-TV/releases/latest/download/webosbrew-modern.json"}}'
 ```
 
-**Option C — Rooted TV (SSH / Homebrew Channel):**
-```bash
-# LG webOS 24–26 (Modern)
-scp tv.niertv.app_*_modern_arm.ipk root@<TV_IP>:/tmp/nier.ipk
-ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{\"id\":\"tv.niertv.app\",\"ipkUrl\":\"/tmp/nier.ipk\",\"subscribe\":true}'"
+#### Option B — webOS Dev Manager (no root)
+1. Install **Developer Mode** from the LG Content Store and enable Dev Mode + Key Server.
+2. Download the `.ipk` for your variant from [Releases](https://github.com/SikeXML/NieR-TV/releases/latest).
+3. In [webOS Dev Manager](https://github.com/webosbrew/dev-manager-desktop), connect to the TV, click **Install**, and pick the `.ipk`.
 
-# LG webOS 3.x–23 (Universal)
-scp tv.niertv.app_*_universal_arm.ipk root@<TV_IP>:/tmp/nier.ipk
+#### Option C — Command line
+```bash
+# Dev Mode (webOS CLI)
+ares-install -d <TV_NAME> tv.niertv.app_<ver>_modern_arm.ipk
+
+# Rooted TV (SSH)
+scp tv.niertv.app_<ver>_modern_arm.ipk root@<TV_IP>:/tmp/nier.ipk
 ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{\"id\":\"tv.niertv.app\",\"ipkUrl\":\"/tmp/nier.ipk\",\"subscribe\":true}'"
 ```
+
+#### App won't open?
+Please open an [issue](https://github.com/SikeXML/NieR-TV/issues) with your TV model, webOS version, variant, and the log file:
+- `/media/developer/apps/usr/palm/data/tv.niertv.app/nier.log` (Dev Mode / rooted), or
+- `/tmp/tv.niertv.app.log`
 
 ### Windows 10 / 11 (Portable x64)
-1. Download and extract `NierTV_<ver>_windows_x64.zip`.
+1. Download `NierTV_<ver>_windows_x64.zip` from the [latest release](https://github.com/SikeXML/NieR-TV/releases/latest) and extract it anywhere (no installer needed).
 2. Run `nier-tv.exe` (optionally create an empty `portable.txt` next to `nier-tv.exe` to store data locally instead of `%APPDATA%\NierTV`).
 3. Controls:
    - `Arrows` / `WASD` / Mouse / XInput Gamepad — navigate
@@ -110,10 +120,14 @@ ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{
    - `M` — mute toggle
 
 ### Android TV / Google TV / Phones & Tablets
-Install `NierTV_<ver>_android_universal.apk` via `adb` or sideloading (one universal APK supports both Leanback TV launchers and mobile touchscreens):
-```bash
-adb install -r dist/NierTV_*_android_universal.apk
-```
+One APK covers phones, tablets, and Android TV / Google TV (arm64 and 32-bit ARM devices).
+
+- **Phone / tablet:** open the [latest release](https://github.com/SikeXML/NieR-TV/releases/latest) on the device, download `NierTV_<ver>_android_universal.apk`, open it, and allow "Install unknown apps" when asked.
+- **Android TV / Google TV:** install **Downloader** (by AFTVnews) from the Play Store, enter the release page URL, download the APK, and install it. Or from a computer:
+  ```bash
+  adb connect <TV_IP>
+  adb install -r NierTV_<ver>_android_universal.apk
+  ```
 
 ---
 

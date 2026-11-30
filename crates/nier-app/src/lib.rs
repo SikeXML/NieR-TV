@@ -130,11 +130,10 @@ fn handle_text_char(app: &mut App, ch: char) {
             }
         }
         Screen::Profiles
-            if matches!(app.profile_modal, ProfileModal::Add | ProfileModal::Rename { .. }) =>
+            if matches!(app.profile_modal, ProfileModal::Add | ProfileModal::Rename { .. })
+                && app.profile_name_buf.chars().count() < 24 =>
         {
-            if app.profile_name_buf.chars().count() < 24 {
-                app.profile_name_buf.push(ch);
-            }
+            app.profile_name_buf.push(ch);
         }
         _ => {}
     }

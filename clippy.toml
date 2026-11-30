@@ -1,0 +1,3 @@
+# UI draw helpers take explicit geometry/style arguments by design.
+too-many-arguments-threshold = 12
+type-complexity-threshold = 400

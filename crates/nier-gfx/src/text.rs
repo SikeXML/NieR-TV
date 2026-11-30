@@ -169,10 +169,10 @@ impl TextEngine {
         let alpha_bytes: Vec<u8> = match img.content {
             cosmic_text::SwashContent::Mask => img.data,
             cosmic_text::SwashContent::Color => {
-                img.data.chunks_exact(4).map(|px| px[3]).collect()
+                img.data.as_chunks::<4>().0.iter().map(|px| px[3]).collect()
             }
             cosmic_text::SwashContent::SubpixelMask => {
-                img.data.chunks_exact(4).map(|px| px[1]).collect()
+                img.data.as_chunks::<4>().0.iter().map(|px| px[1]).collect()
             }
         };
 

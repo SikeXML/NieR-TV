@@ -225,7 +225,7 @@ pub unsafe extern "system" fn Java_tv_niertv_app_NativeBridge_nativeOnDrawFrame(
             return std::ptr::null_mut();
         };
 
-        let events: Vec<InputEvent> = rt.pending_events.drain(..).collect();
+        let events: Vec<InputEvent> = std::mem::take(&mut rt.pending_events);
         for ev in events {
             nier_app::handle_event(&mut rt.app, ev, tex);
         }
