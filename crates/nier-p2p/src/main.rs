@@ -7,8 +7,13 @@
 use nier_p2p::{P2pConfig, P2pServer};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
+
+/// Set once the server is up; before that, a closed stdin ends the process directly.
+static SERVING: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     let mut cfg = P2pConfig::default();
@@ -42,7 +47,26 @@ fn main() {
         std::process::exit(2);
     }
 
-    let _server = match P2pServer::start(cfg) {
+    // With --exit-with-parent the app holds our stdin open. It closes when the app exits *or
+    // is killed* (webOS kills apps without warning), so we stop instead of downloading orphaned
+    // in the background. Watched from the start: the app can die while a torrent is looked up.
+    let parent_gone = exit_with_parent.then(|| {
+        let (tx, rx) = mpsc::channel::<()>();
+        let window = cfg.cache_dir.join("window");
+        thread::spawn(move || {
+            let mut stdin = io::stdin();
+            let mut buf = [0u8; 64];
+            while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+            if tx.send(()).is_err() || !SERVING.load(Ordering::SeqCst) {
+                // Still starting: nothing will drop the server, so clean up and leave now.
+                let _ = std::fs::remove_dir_all(&window);
+                std::process::exit(0);
+            }
+        });
+        rx
+    });
+
+    let server = match P2pServer::start(cfg) {
         Ok(srv) => {
             let _ = writeln!(io::stdout(), "READY {}", srv.info.stream_url);
             let _ = io::stdout().flush();
@@ -53,17 +77,15 @@ fn main() {
             std::process::exit(11);
         }
     };
+    SERVING.store(true, Ordering::SeqCst);
 
-    // Keep serving local HTTP Range requests until playback ends. With --exit-with-parent the
-    // app holds our stdin open; it closes when the app exits *or is killed* (webOS kills apps
-    // without warning), so we never keep downloading orphaned in the background.
-    if exit_with_parent {
-        let mut stdin = io::stdin();
-        let mut buf = [0u8; 64];
-        while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
-        drop(_server); // removes the downloaded pieces
+    // Keep serving local HTTP Range requests until playback ends.
+    if let Some(rx) = parent_gone {
+        let _ = rx.recv();
+        drop(server); // stops the session and removes the downloaded pieces
         return;
     }
+    let _server = server;
     loop {
         thread::sleep(Duration::from_secs(1));
     }
