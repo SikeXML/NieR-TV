@@ -39,9 +39,9 @@ for ipk in "$@"; do
   fi
 
   # Without SDL2 (as on an old TV that lacks it) the launcher must still start, say why and
-  # leave startup.log (upload off: no network use in tests).
+  # leave startup.log.
   set +e
-  nolib_out="$(cd "$dir/home" && HOME="$dir/home" NIERTV_NO_UPLOAD=1 \
+  nolib_out="$(cd "$dir/home" && HOME="$dir/home" \
       timeout 60 qemu-arm -L "$SYSROOT" "$app/nier-tv" 2>&1)"; rc=$?
   set -e
   saved="$(sed -n 's/^saved to: //p' <<<"$nolib_out" | head -n 1)"

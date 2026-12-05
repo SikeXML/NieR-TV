@@ -10,8 +10,5 @@ license.workspace = true
 name = "nier-tv-webos"
 path = "src/main.rs"
 
-[dependencies]
-nier-core = { path = "../nier-core" }
-
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

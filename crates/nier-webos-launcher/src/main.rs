@@ -5,8 +5,8 @@
 //! program, so the app has to run in this process. This program needs nothing but glibc, so
 //! the TV can always start it. It then loads the app itself, `libnier_webos.so`, which needs
 //! SDL2 and GLESv2. When the TV can't load that (for example an old webOS without SDL2), the
-//! app could not write any log of its own: this writes the reason to `startup.log`, uploads it
-//! the way Settings → Share Logs does and shows the link on the TV, so it can be reported.
+//! app could not write any log of its own: this writes the reason to `startup.log` in the app's
+//! data folder, to be read over SSH. Nothing is shown on the TV and nothing is uploaded.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,38 +101,12 @@ fn write_startup_log(app_dir: &Path, text: &str) -> Option<PathBuf> {
 }
 
 fn report_failure(app_dir: &Path, err: &str) {
-    let mut text = failure_report(app_dir, err);
+    let text = failure_report(app_dir, err);
     eprint!("{text}");
-    let log_path = write_startup_log(app_dir, &text);
-    let where_saved = log_path
-        .as_ref()
+    let saved = write_startup_log(app_dir, &text)
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "nowhere (no writable folder)".to_string());
-    eprintln!("saved to: {where_saved}");
-
-    if std::env::var_os("NIERTV_NO_UPLOAD").is_some() {
-        show_on_tv(&format!("Nier TV can't start on this TV. Details: {where_saved}"), true);
-        return;
-    }
-    show_on_tv("Nier TV can't start on this TV. Making a report link…", false);
-    match nier_core::log::upload_log_text(&text) {
-        Ok(link) => {
-            text.push_str(&format!("report link: {link}\n"));
-            if let Some(p) = &log_path {
-                let _ = fs::write(p, &text);
-            }
-            eprintln!("report link: {link}");
-            show_on_tv(&format!(
-                "Nier TV can't start on this TV. To report it, send this link: {link}"
-            ), true);
-        }
-        Err(e) => {
-            eprintln!("report upload failed: {e}");
-            show_on_tv(&format!(
-                "Nier TV can't start on this TV, and the report couldn't be uploaded. Details: {where_saved}"
-            ), true);
-        }
-    }
+    eprintln!("saved to: {saved}");
 }
 
 /// What the TV refused, and the facts needed to tell why. Nothing personal.
@@ -193,58 +167,9 @@ fn system_name() -> String {
     std::env::consts::OS.to_string()
 }
 
-/// A message on the TV screen, through the system's luna-send tool. `stays`: an alert that
-/// stays until OK is pressed (time to note a link), else a toast that goes by itself.
-/// Best effort: a TV that refuses alerts gets a toast, and nothing is left to try after that.
-fn show_on_tv(message: &str, stays: bool) {
-    let msg = json_string(message);
-    let alert = format!(
-        "{{\"sourceId\":\"{APP_ID}\",\"message\":{msg},\"buttons\":[{{\"label\":\"OK\"}}]}}"
-    );
-    let toast = format!("{{\"sourceId\":\"{APP_ID}\",\"message\":{msg}}}");
-    let mut tries = Vec::new();
-    if stays {
-        tries.push(("luna://com.webos.notification/createAlert", alert.as_str()));
-    }
-    tries.push(("luna://com.webos.notification/createToast", toast.as_str()));
-    for (uri, payload) in tries {
-        for tool in ["luna-send-pub", "luna-send"] {
-            let ok = std::process::Command::new(tool)
-                .args(["-n", "1", uri, payload])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("\"returnValue\":true"))
-                .unwrap_or(false);
-            if ok {
-                return;
-            }
-        }
-    }
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn json_string_escapes_quotes_and_control_chars() {
-        assert_eq!(json_string("a \"b\" \\ c\n"), "\"a \\\"b\\\" \\\\ c\\u000a\"");
-    }
 
     #[test]
     fn missing_library_is_reported_with_the_loader_message() {

@@ -106,7 +106,7 @@ ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{
 
 #### Reporting a problem
 - **The app opens but something is wrong:** Settings → **Share Logs**, then paste the link it shows into an [issue](https://github.com/SikeXML/NieR-TV/issues).
-- **The app won't open:** if your TV is missing something the app needs, a message appears on the TV with a report link. Paste that link into an [issue](https://github.com/SikeXML/NieR-TV/issues). Without internet, the same report is saved as `startup.log` next to `nier.log`.
+- **The app won't open:** the reason is saved as `startup.log` next to `nier.log` (paths below). Read it over SSH and paste it into an [issue](https://github.com/SikeXML/NieR-TV/issues).
 
 Please add your TV model, webOS version and which IPK you installed (modern or universal). Log files, for Dev Mode / rooted TVs:
 - `/media/developer/apps/usr/palm/data/tv.niertv.app/nier.log` and `startup.log`, or
