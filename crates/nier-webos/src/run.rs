@@ -1,4 +1,5 @@
-#![deny(dead_code, unused_imports, unused_variables)]
+//! The app itself: SDL window, GL context, video and the main loop. Runs inside the
+//! launcher's process (crates/nier-webos-launcher), which loads this library.
 
 use nier_app::state::App;
 use nier_app::{APP_ID, LOGICAL_H, LOGICAL_W};
@@ -8,26 +9,14 @@ use nier_gfx::text::TextEngine;
 use nier_gfx::textures::TextureCache;
 use nier_platform::input::{InputEvent, OkHoldTracker, RemoteKey};
 use nier_platform::video::VideoBackend;
-use nier_webos::keys::map_sdl_key;
-use nier_webos::video::WebosVideo;
-use nier_webos::{gl, platform, sdl};
+use crate::keys::map_sdl_key;
+use crate::video::WebosVideo;
+use crate::{gl, platform, sdl};
 use std::ffi::CStr;
 use std::time::Instant;
 
-/// ARM EABI "read thread pointer" helper, defined in the binary itself.
-///
-/// Some toolchains (Zig 0.14) leave calls to `__aeabi_read_tp` for glibc to supply, but the
-/// glibc on LG TVs does not export it: the TV's loader then refused to start the app before
-/// `main` (releases 0.2.0–0.2.2, GitHub issues #1 and #2). Defining it here makes every such
-/// call bind inside the binary, whatever toolchain built it. Same instruction glibc uses.
-#[cfg(target_arch = "arm")]
-#[unsafe(no_mangle)]
-#[unsafe(naked)]
-pub extern "C" fn __aeabi_read_tp() -> *mut core::ffi::c_void {
-    core::arch::naked_asm!("mrc p15, 0, r0, c13, c0, 3", "bx lr")
-}
-
-fn main() {
+/// Runs Nier TV until the user quits. Returns the process exit code.
+pub fn run() -> i32 {
     let mut env = platform::pre_init(APP_ID);
     log::init(APP_ID, &env.data_dir);
     log::write_line(
@@ -45,7 +34,7 @@ fn main() {
         if sdl::SDL_Init(sdl::SDL_INIT_VIDEO) != 0 {
             let err = CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy();
             log::write_line("boot", &format!("SDL_Init failed: {err}"));
-            return;
+            return 1;
         }
         sdl::SDL_GL_SetAttribute(sdl::SDL_GL_CONTEXT_PROFILE_MASK, sdl::SDL_GL_CONTEXT_PROFILE_ES);
         sdl::SDL_GL_SetAttribute(sdl::SDL_GL_CONTEXT_MAJOR_VERSION, 2);
@@ -68,7 +57,7 @@ fn main() {
             let err = CStr::from_ptr(sdl::SDL_GetError()).to_string_lossy();
             log::write_line("boot", &format!("SDL_CreateWindow failed: {err}"));
             sdl::SDL_Quit();
-            return;
+            return 1;
         }
 
         let gl_ctx = sdl::SDL_GL_CreateContext(win);
@@ -77,7 +66,7 @@ fn main() {
             log::write_line("boot", &format!("SDL_GL_CreateContext failed: {err}"));
             sdl::SDL_DestroyWindow(win);
             sdl::SDL_Quit();
-            return;
+            return 1;
         }
         sdl::SDL_GL_SetSwapInterval(1);
         gl::init_gl();
@@ -99,7 +88,7 @@ fn main() {
                 sdl::SDL_GL_DeleteContext(gl_ctx);
                 sdl::SDL_DestroyWindow(win);
                 sdl::SDL_Quit();
-                return;
+                return 1;
             }
         };
 
@@ -201,4 +190,5 @@ fn main() {
         sdl::SDL_DestroyWindow(win);
         sdl::SDL_Quit();
     }
+    0
 }

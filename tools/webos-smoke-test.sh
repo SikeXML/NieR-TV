@@ -38,6 +38,20 @@ for ipk in "$@"; do
     echo "FAIL nier-tv  $name"; echo "$out" | tail -20; fail=1
   fi
 
+  # Without SDL2 (as on an old TV that lacks it) the launcher must still start, say why and
+  # leave startup.log (upload off: no network use in tests).
+  set +e
+  nolib_out="$(cd "$dir/home" && HOME="$dir/home" NIERTV_NO_UPLOAD=1 \
+      timeout 60 qemu-arm -L "$SYSROOT" "$app/nier-tv" 2>&1)"; rc=$?
+  set -e
+  saved="$(sed -n 's/^saved to: //p' <<<"$nolib_out" | head -n 1)"
+  if [ "$rc" -eq 1 ] && grep -q "libSDL2-2.0.so.0" <<<"$nolib_out" \
+      && [ -n "$saved" ] && grep -qs "libSDL2-2.0.so.0" "$saved"; then
+    echo "PASS no-SDL2 report  $name"
+  else
+    echo "FAIL no-SDL2 report  $name (exit $rc)"; echo "$nolib_out" | tail -20; fail=1
+  fi
+
   set +e
   p2p_out="$(timeout 60 qemu-arm -L "$SYSROOT" "$app/nier-p2p" 2>&1)"; rc=$?
   set -e

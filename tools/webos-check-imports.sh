@@ -4,7 +4,9 @@
 # TV's (a symbol only newer glibc has would pass there and fail on the TV).
 #
 # Fails when a binary:
-#   - needs a library outside the list every supported webOS ships (SDL2, GLESv2, glibc parts)
+#   - needs a library outside the list every supported webOS ships (SDL2, GLESv2, glibc parts);
+#     nier-tv, the launcher the TV starts, may need glibc parts only: whatever else is missing
+#     on a TV, it must start and report it (it loads libnier_webos.so, which needs SDL2/GLESv2)
 #   - asks for a glibc symbol version newer than 2.17 (the universal build's floor), or GLIBC_PRIVATE
 #   - imports an ARM EABI helper (__aeabi_*): glibc on LG TVs does not export __aeabi_read_tp,
 #     which kept 0.2.0-0.2.2 from starting at all (issues #1, #2)
@@ -22,7 +24,8 @@ if [ "$#" -eq 0 ]; then
   set -- "$ROOT"/dist/tv.niertv.app_"$VER"_*_arm.ipk
 fi
 
-ALLOWED_LIBS="libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 ld-linux.so.3 libgcc_s.so.1 libSDL2-2.0.so.0 libGLESv2.so.2"
+GLIBC_LIBS="libc.so.6 libm.so.6 libdl.so.2 libpthread.so.0 librt.so.1 ld-linux.so.3 libgcc_s.so.1"
+ALLOWED_LIBS="$GLIBC_LIBS libSDL2-2.0.so.0 libGLESv2.so.2"
 MAX_GLIBC="2.17"
 
 fail=0
@@ -34,14 +37,16 @@ for ipk in "$@"; do
   (cd "$dir" && ar x "$ipk" && tar xzf data.tar.gz)
   app="$dir/usr/palm/applications/tv.niertv.app"
 
-  for bin in nier-tv nier-p2p; do
+  for bin in nier-tv libnier_webos.so nier-p2p; do
     f="$app/$bin"
     bad=""
+    allowed="$ALLOWED_LIBS"
+    [ "$bin" = nier-tv ] && allowed="$GLIBC_LIBS"
     if [ ! -x "$f" ]; then
       bad+=" missing-or-not-executable"
     else
       for lib in $("$READELF" -d "$f" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
-        case " $ALLOWED_LIBS " in *" $lib "*) ;; *) bad+=" needs:$lib" ;; esac
+        case " $allowed " in *" $lib "*) ;; *) bad+=" needs:$lib" ;; esac
       done
       for v in $("$READELF" -V "$f" | grep -oE 'GLIBC_[0-9.]+|GLIBC_PRIVATE' | sort -u); do
         if [ "$v" = GLIBC_PRIVATE ]; then bad+=" $v"; continue; fi

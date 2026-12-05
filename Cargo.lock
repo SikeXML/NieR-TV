@@ -2013,6 +2013,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "nier-webos-launcher"
+version = "0.2.3"
+dependencies = [
+ "libc",
+ "nier-core",
+]
+
+[[package]]
 name = "nier-windows"
 version = "0.2.3"
 dependencies = [

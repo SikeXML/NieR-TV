@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/nier-platform",
     "crates/nier-webos",
+    "crates/nier-webos-launcher",
     "crates/nier-windows",
     "crates/nier-android",
     "crates/nier-core",

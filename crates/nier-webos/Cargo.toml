@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[[bin]]
-name = "nier-tv-webos"
-path = "src/main.rs"
+# The app as a shared library, loaded by the launcher (crates/nier-webos-launcher).
+[lib]
+crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []

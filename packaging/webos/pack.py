@@ -37,7 +37,13 @@ def main():
             json.dump(pkginfo, f, indent=2)
             f.write("\n")
 
+        # nier-tv (appinfo "main") is the launcher: it needs only glibc and loads the app,
+        # libnier_webos.so, into its own process (crates/nier-webos-launcher).
         shutil.copy2(bin_path, os.path.join(app_dir, "nier-tv"))
+        app_lib = os.path.join(os.path.dirname(bin_path), "libnier_webos.so")
+        if not os.path.isfile(app_lib):
+            sys.exit(f"missing {app_lib}: build it with cargo build -p nier-webos --lib")
+        shutil.copy2(app_lib, os.path.join(app_dir, "libnier_webos.so"))
 
         # Icons
         for icon in ("icon.png", "largeIcon.png"):

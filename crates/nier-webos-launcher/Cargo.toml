@@ -1,0 +1,17 @@
+[package]
+name = "nier-webos-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The IPK's `nier-tv` (appinfo "main"). Needs nothing but glibc, so the TV can always start it;
+# it then loads the app (libnier_webos.so) into its own process.
+[[bin]]
+name = "nier-tv-webos"
+path = "src/main.rs"
+
+[dependencies]
+nier-core = { path = "../nier-core" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

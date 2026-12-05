@@ -104,9 +104,12 @@ scp tv.niertv.app_<ver>_modern_arm.ipk root@<TV_IP>:/tmp/nier.ipk
 ssh root@<TV_IP> "luna-send -i luna://com.webos.appInstallService/dev/install '{\"id\":\"tv.niertv.app\",\"ipkUrl\":\"/tmp/nier.ipk\",\"subscribe\":true}'"
 ```
 
-#### App won't open?
-Please open an [issue](https://github.com/SikeXML/NieR-TV/issues) with your TV model, webOS version, variant, and the log file:
-- `/media/developer/apps/usr/palm/data/tv.niertv.app/nier.log` (Dev Mode / rooted), or
+#### Reporting a problem
+- **The app opens but something is wrong:** Settings → **Share Logs**, then paste the link it shows into an [issue](https://github.com/SikeXML/NieR-TV/issues).
+- **The app won't open:** if your TV is missing something the app needs, a message appears on the TV with a report link. Paste that link into an [issue](https://github.com/SikeXML/NieR-TV/issues). Without internet, the same report is saved as `startup.log` next to `nier.log`.
+
+Please add your TV model, webOS version and which IPK you installed (modern or universal). Log files, for Dev Mode / rooted TVs:
+- `/media/developer/apps/usr/palm/data/tv.niertv.app/nier.log` and `startup.log`, or
 - `/tmp/tv.niertv.app.log`
 
 ### Windows 10 / 11 (Portable x64)

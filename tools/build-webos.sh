@@ -20,16 +20,19 @@ elif [ "$VARIANT" != "modern" ]; then
 fi
 
 cd "$ROOT"
-cargo build --release --target armv7-unknown-linux-gnueabi -p nier-webos --bin nier-tv-webos $FEATURES
+# nier-tv (launcher, needs only glibc) + libnier_webos.so (the app, needs SDL2/GLESv2)
+cargo build --release --target armv7-unknown-linux-gnueabi -p nier-webos --lib $FEATURES
+cargo build --release --target armv7-unknown-linux-gnueabi -p nier-webos-launcher
 cargo build --release --target armv7-unknown-linux-gnueabi -p nier-p2p
 
 OUT_DIR="$CARGO_TARGET_DIR/armv7-unknown-linux-gnueabi/release"
 BIN="$OUT_DIR/nier-tv-webos"
+LIB="$OUT_DIR/libnier_webos.so"
 P2P="$OUT_DIR/nier-p2p"
 
 echo "=== Built $VARIANT binaries ==="
-ls -lh "$BIN" "$P2P"
-echo "=== GLIBC symbol versions (nier-tv) ==="
-readelf --version-info "$BIN" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u || true
+ls -lh "$BIN" "$LIB" "$P2P"
+echo "=== GLIBC symbol versions (nier-tv + app library) ==="
+readelf --version-info "$BIN" "$LIB" 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -u || true
 
 python3 "$ROOT/packaging/webos/pack.py" "$ROOT" "$BIN" "$VARIANT" "$ROOT/dist"
