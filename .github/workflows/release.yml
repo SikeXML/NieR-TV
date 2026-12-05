@@ -41,12 +41,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.14.1
+          version: 0.17.0  # keep in sync with local builds; 0.14.1 produced IPKs the TV loader rejects
       - name: Build Modern & Universal webOS IPKs
         run: |
           chmod +x tools/*.sh
           CARGO_TARGET_DIR="$PWD/target" bash tools/build-webos.sh modern
           CARGO_TARGET_DIR="$PWD/target" bash tools/build-webos.sh universal
+      - name: Smoke-test IPKs under qemu-arm (real ARM glibc loader)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gcc-arm-linux-gnueabi
+          bash tools/webos-check-imports.sh
+          bash tools/webos-smoke-test.sh
       - uses: actions/upload-artifact@v4
         with:
           name: webos-ipks
@@ -65,7 +70,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.14.1
+          version: 0.17.0  # keep in sync with local builds; 0.14.1 produced IPKs the TV loader rejects
       - name: Install 7zip for libmpv extraction
         run: sudo apt-get update -qq && sudo apt-get install -y -qq p7zip-full
       - name: Fetch libmpv & build Windows x64 bundle
