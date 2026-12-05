@@ -5,13 +5,14 @@
 #![deny(dead_code, unused_imports, unused_variables)]
 
 use nier_p2p::{P2pConfig, P2pServer};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 fn main() {
     let mut cfg = P2pConfig::default();
+    let mut exit_with_parent = false;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -31,6 +32,7 @@ fn main() {
                     cfg.cache_dir = PathBuf::from(v);
                 }
             }
+            "--exit-with-parent" => exit_with_parent = true,
             _ => {}
         }
     }
@@ -52,7 +54,16 @@ fn main() {
         }
     };
 
-    // Keep serving local HTTP Range requests until parent terminates us on playback exit.
+    // Keep serving local HTTP Range requests until playback ends. With --exit-with-parent the
+    // app holds our stdin open; it closes when the app exits *or is killed* (webOS kills apps
+    // without warning), so we never keep downloading orphaned in the background.
+    if exit_with_parent {
+        let mut stdin = io::stdin();
+        let mut buf = [0u8; 64];
+        while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+        drop(_server); // removes the downloaded pieces
+        return;
+    }
     loop {
         thread::sleep(Duration::from_secs(1));
     }

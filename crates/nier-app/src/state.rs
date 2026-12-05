@@ -1284,6 +1284,10 @@ impl App {
             .arg(info_hash)
             .arg("--cache")
             .arg(self.data_dir.join("p2p-tmp"))
+            // Our end of its stdin stays open (inside `player_p2p_child`) while we live; the OS
+            // closes it if this app is killed, and the helper then stops and cleans up.
+            .arg("--exit-with-parent")
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         if let Some(idx) = file_idx {
@@ -1313,9 +1317,22 @@ impl App {
 
     pub fn kill_p2p_helper(&mut self) {
         if let Some(mut child) = self.player_p2p_child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-            log::write_line("p2p", "isolated nier-p2p stopped");
+            // Closing its stdin asks it to stop and delete its pieces; force it after 2 s.
+            // Off the UI thread so leaving the player never stalls.
+            drop(child.stdin.take());
+            thread::spawn(move || {
+                let deadline = Instant::now() + std::time::Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        log::write_line("p2p", "isolated nier-p2p stopped");
+                        return;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(50));
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                log::write_line("p2p", "isolated nier-p2p killed after 2 s");
+            });
         }
     }
 
